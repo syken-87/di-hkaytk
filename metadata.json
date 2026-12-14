@@ -1,0 +1,6 @@
+{
+  "name": "كذبتين وحقيقة",
+  "description": "لعبة جماعية عربية ممتعة لاكتشاف القصة الحقيقية بين كذبتين مع أصدقائك في الوقت الفعلي.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
