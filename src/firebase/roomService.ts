@@ -10,19 +10,27 @@ import {
   type Unsubscribe,
 } from 'firebase/database';
 import { db } from './config';
+import { IMPOSTER_QUESTIONS } from '../game/questions';
 import {
-  VOTING_DURATION_MS,
+  DEFAULT_ROOM_SETTINGS,
+  MIN_PLAYERS_TO_START,
+  advanceImposterToVoting,
+  applyImposterAnswerAndMaybeAdvance,
+  applyImposterVoteAndMaybeFinalize,
   applyVoteAndMaybeFinalize,
+  finalizeImposterRoundScoring,
   finalizeRoundScoring,
   generateRoomCode,
   getConnectedPlayers,
-  MIN_PLAYERS_TO_START,
+  getEffectiveSettings,
   normalizeRoomCode,
   pickNextHost,
+  pickRandomImposter,
+  pickUnusedQuestion,
   selectNextStoryteller,
   shuffleStoriesOnce,
 } from '../game/rules';
-import type { Player, RoomData, RoundEndReason } from '../game/types';
+import type { Player, RoomData, RoomSettings, RoundEndReason } from '../game/types';
 
 const ROOMS_PATH = 'rooms';
 
@@ -124,6 +132,8 @@ export async function createRoom(
       hostId: playerId,
       phase: 'lobby',
       createdAt: now,
+      settings: { ...DEFAULT_ROOM_SETTINGS },
+      usedQuestionIds: [],
       players: {
         [playerId]: hostPlayer,
       },
@@ -131,7 +141,7 @@ export async function createRoom(
 
     const result = await runTransaction(targetRef, (existing) => {
       if (existing !== null) {
-        return undefined; // Abort and retry a different room code
+        return undefined;
       }
       return stripUndefinedDeep(newRoom);
     });
@@ -214,6 +224,42 @@ export async function ensureActiveHost(code: string): Promise<void> {
   });
 }
 
+export async function updateRoomSettings(
+  code: string,
+  requesterId: string,
+  partial: Partial<RoomSettings>
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current) return current;
+    if (current.hostId !== requesterId) {
+      rejectionMessage = 'فقط مضيف الغرفة يمكنه تعديل الإعدادات.';
+      return undefined;
+    }
+    if (current.phase !== 'lobby') {
+      return undefined;
+    }
+
+    const merged = getEffectiveSettings({
+      settings: {
+        ...getEffectiveSettings(current),
+        ...partial,
+      },
+    });
+
+    return stripUndefinedDeep({
+      ...current,
+      settings: merged,
+    } satisfies RoomData);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
 export async function startGameOrNextRound(code: string, requesterId: string): Promise<void> {
   const normalized = normalizeRoomCode(code);
   let rejectionMessage: string | null = null;
@@ -234,9 +280,72 @@ export async function startGameOrNextRound(code: string, requesterId: string): P
       return undefined;
     }
 
-    const previousStorytellerId = current.currentRound?.storytellerId;
+    const settings = getEffectiveSettings(current);
+    const isFreshMatch = current.phase === 'lobby';
+    const nextRoundNumber = isFreshMatch ? 1 : (current.currentRound?.roundNumber ?? 0) + 1;
+
+    if (!isFreshMatch && nextRoundNumber > settings.maxRounds) {
+      return stripUndefinedDeep({
+        ...current,
+        phase: 'podium',
+      } satisfies RoomData);
+    }
+
+    // Imposter Question mode ("سؤال الإمبوستر")
+    if (settings.gameMode === 'imposter') {
+      const existingUsed = isFreshMatch ? [] : current.usedQuestionIds ?? [];
+      const { question, nextUsedIds } = pickUnusedQuestion(IMPOSTER_QUESTIONS, existingUsed);
+      const previousImposterId = isFreshMatch ? undefined : current.currentRound?.imposterId;
+      const imposterId = pickRandomImposter(current.players, previousImposterId);
+
+      if (!imposterId) {
+        rejectionMessage = 'لا يوجد لاعبون متصلون لبدء الجولة.';
+        return undefined;
+      }
+
+      const updatedPlayers: Record<string, Player> = {};
+      for (const [id, player] of Object.entries(current.players)) {
+        if (!player) continue;
+        updatedPlayers[id] = {
+          ...player,
+          score: isFreshMatch ? 0 : player.score ?? 0,
+        };
+      }
+
+      return stripUndefinedDeep({
+        ...current,
+        settings,
+        phase: 'answering',
+        usedQuestionIds: nextUsedIds,
+        players: updatedPlayers,
+        currentRound: {
+          roundNumber: nextRoundNumber,
+          gameMode: 'imposter',
+          questionId: question.id,
+          normalQuestion: question.normal,
+          imposterQuestion: question.imposter,
+          imposterId,
+          timerDurationSeconds: settings.timerDurationSeconds,
+          answers: {},
+          scored: false,
+        },
+      } satisfies RoomData);
+    }
+
+    // Existing Two Lies & A Truth mode ("كذبتين وحقيقة")
+    const basePlayers: Record<string, Player> = {};
+    for (const [id, player] of Object.entries(current.players)) {
+      if (!player) continue;
+      basePlayers[id] = {
+        ...player,
+        score: isFreshMatch ? 0 : player.score ?? 0,
+        hasBeenStoryteller: isFreshMatch ? false : player.hasBeenStoryteller,
+      };
+    }
+
+    const previousStorytellerId = isFreshMatch ? undefined : current.currentRound?.storytellerId;
     const { storytellerId, shouldResetCycle } = selectNextStoryteller(
-      current.players,
+      basePlayers,
       previousStorytellerId
     );
     if (!storytellerId) {
@@ -245,8 +354,7 @@ export async function startGameOrNextRound(code: string, requesterId: string): P
     }
 
     const updatedPlayers: Record<string, Player> = {};
-    for (const [id, player] of Object.entries(current.players)) {
-      if (!player) continue;
+    for (const [id, player] of Object.entries(basePlayers)) {
       updatedPlayers[id] = {
         ...player,
         hasBeenStoryteller: shouldResetCycle
@@ -255,15 +363,16 @@ export async function startGameOrNextRound(code: string, requesterId: string): P
       };
     }
 
-    const nextRoundNumber = (current.currentRound?.roundNumber ?? 0) + 1;
-
     return stripUndefinedDeep({
       ...current,
+      settings,
       phase: 'submission',
       players: updatedPlayers,
       currentRound: {
         roundNumber: nextRoundNumber,
+        gameMode: 'two_lies',
         storytellerId,
+        timerDurationSeconds: settings.timerDurationSeconds,
         scored: false,
       },
     } satisfies RoomData);
@@ -273,6 +382,73 @@ export async function startGameOrNextRound(code: string, requesterId: string): P
     throw new Error(rejectionMessage);
   }
 }
+
+export async function showFinalPodium(code: string, requesterId: string): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current) return current;
+    if (current.hostId !== requesterId) {
+      rejectionMessage = 'فقط مضيف الغرفة يمكنه عرض النتيجة النهائية.';
+      return undefined;
+    }
+    if (current.phase !== 'results') {
+      return undefined;
+    }
+    return stripUndefinedDeep({
+      ...current,
+      phase: 'podium',
+    } satisfies RoomData);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function returnToLobby(code: string, requesterId: string): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current) return current;
+    if (current.hostId !== requesterId) {
+      rejectionMessage = 'فقط مضيف الغرفة يمكنه العودة للوبي.';
+      return undefined;
+    }
+
+    const resetPlayers: Record<string, Player> = {};
+    for (const [id, player] of Object.entries(current.players ?? {})) {
+      if (!player) continue;
+      // Drop offline players when returning to lobby so the new match roster stays clean
+      if (!player.connected && id !== current.hostId) continue;
+      resetPlayers[id] = {
+        ...player,
+        score: 0,
+        hasBeenStoryteller: false,
+      };
+    }
+
+    return stripUndefinedDeep({
+      code: current.code,
+      hostId: current.hostId,
+      phase: 'lobby',
+      createdAt: current.createdAt,
+      settings: getEffectiveSettings(current),
+      usedQuestionIds: [],
+      players: resetPlayers,
+    } satisfies RoomData);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+// ============================================================
+// Two Lies & A Truth Actions
+// ============================================================
 
 export async function reassignStoryteller(code: string, requesterId: string): Promise<void> {
   const normalized = normalizeRoomCode(code);
@@ -295,12 +471,16 @@ export async function reassignStoryteller(code: string, requesterId: string): Pr
       };
     }
 
+    const settings = getEffectiveSettings(current);
+
     return stripUndefinedDeep({
       ...current,
       players: updatedPlayers,
       currentRound: {
         roundNumber: current.currentRound?.roundNumber ?? 1,
+        gameMode: 'two_lies',
         storytellerId,
+        timerDurationSeconds: current.currentRound?.timerDurationSeconds ?? settings.timerDurationSeconds,
         scored: false,
       },
     } satisfies RoomData);
@@ -316,9 +496,7 @@ export async function submitStories(
   serverTimeOffset: number
 ): Promise<void> {
   const normalized = normalizeRoomCode(code);
-  // Shuffle ONCE before saving into the database
   const { stories, trueStoryIndex } = shuffleStoriesOnce(lie1, lie2, truth);
-  const votingEndsAt = Date.now() + serverTimeOffset + VOTING_DURATION_MS;
   let rejectionMessage: string | null = null;
 
   await runTransaction(roomRef(normalized), (current: RoomData | null) => {
@@ -332,6 +510,10 @@ export async function submitStories(
       return undefined;
     }
 
+    const settings = getEffectiveSettings(current);
+    const durationSec = current.currentRound.timerDurationSeconds ?? settings.timerDurationSeconds;
+    const timerEndTime = Date.now() + serverTimeOffset + durationSec * 1000;
+
     return stripUndefinedDeep({
       ...current,
       phase: 'voting',
@@ -339,7 +521,9 @@ export async function submitStories(
         ...current.currentRound,
         stories,
         trueStoryIndex,
-        votingEndsAt,
+        timerDurationSeconds: durationSec,
+        timerEndTime,
+        votingEndsAt: timerEndTime,
         votes: {},
         scored: false,
       },
@@ -384,5 +568,101 @@ export async function finalizeVotingPhase(
       return undefined;
     }
     return stripUndefinedDeep(finalizeRoundScoring(current, reason));
+  });
+}
+
+// ============================================================
+// Imposter Question ("سؤال الإمبوستر") Actions
+// ============================================================
+
+export async function submitImposterAnswer(
+  code: string,
+  playerId: string,
+  answerText: string,
+  serverTimeOffset: number
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current) return current;
+    const now = Date.now() + serverTimeOffset;
+    const outcome = applyImposterAnswerAndMaybeAdvance(current, playerId, answerText, now);
+    if (!outcome.accepted) {
+      rejectionMessage = outcome.reason ?? 'تعذر إرسال إجابتك.';
+      return undefined;
+    }
+    return stripUndefinedDeep(outcome.nextRoom);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function advanceImposterAnswering(
+  code: string,
+  requesterId: string | null,
+  forceByHost: boolean,
+  serverTimeOffset: number
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'answering' || !current.currentRound) {
+      return undefined;
+    }
+    if (forceByHost && current.hostId !== requesterId) {
+      rejectionMessage = 'فقط مضيف الغرفة يمكنه تخطي مرحلة الإجابات.';
+      return undefined;
+    }
+    const now = Date.now() + serverTimeOffset;
+    return stripUndefinedDeep(advanceImposterToVoting(current, now, forceByHost));
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function castImposterVote(
+  code: string,
+  voterId: string,
+  targetPlayerId: string
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current) return current;
+    const outcome = applyImposterVoteAndMaybeFinalize(current, voterId, targetPlayerId);
+    if (!outcome.accepted) {
+      rejectionMessage = outcome.reason ?? 'تعذر تسجيل صوتك.';
+      return undefined;
+    }
+    return stripUndefinedDeep(outcome.nextRoom);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function finalizeImposterVotingPhase(
+  code: string,
+  reason: RoundEndReason
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (
+      !current ||
+      current.phase !== 'imposter_voting' ||
+      !current.currentRound ||
+      current.currentRound.scored
+    ) {
+      return undefined;
+    }
+    return stripUndefinedDeep(finalizeImposterRoundScoring(current, reason));
   });
 }

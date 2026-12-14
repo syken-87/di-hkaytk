@@ -9,9 +9,15 @@ interface PlayersSidebarProps {
 }
 
 export function PlayersSidebar({ room, myPlayerId }: PlayersSidebarProps) {
-  const entries = getSortedLeaderboard(room.players, room.currentRound?.awardedPlayerIds);
+  const entries = getSortedLeaderboard(
+    room.players,
+    room.currentRound?.awardedPlayerIds,
+    room.currentRound
+  );
   const storytellerId = room.currentRound?.storytellerId;
-  const votes = room.currentRound?.votes ?? {};
+  const twoLiesVotes = room.currentRound?.votes ?? {};
+  const imposterAnswers = room.currentRound?.answers ?? {};
+  const imposterVotes = room.currentRound?.imposterVotes ?? {};
   const connectedCount = entries.filter((e) => e.player.connected).length;
 
   return (
@@ -35,11 +41,21 @@ export function PlayersSidebar({ room, myPlayerId }: PlayersSidebarProps) {
         {entries.map(({ player, rank }) => {
           const isMe = player.id === myPlayerId;
           const isHost = player.id === room.hostId;
-          const isStoryteller = room.phase !== 'lobby' && player.id === storytellerId;
-          const hasVoted =
+          const isStoryteller =
+            (room.phase === 'submission' || room.phase === 'voting') &&
+            player.id === storytellerId;
+          const hasVotedTwoLies =
             room.phase === 'voting' &&
             player.id !== storytellerId &&
-            typeof votes[player.id] === 'number';
+            typeof twoLiesVotes[player.id] === 'number';
+          const hasAnsweredImposter =
+            room.phase === 'answering' &&
+            typeof imposterAnswers[player.id] === 'string' &&
+            imposterAnswers[player.id].trim().length > 0;
+          const hasVotedImposter =
+            room.phase === 'imposter_voting' &&
+            typeof imposterVotes[player.id] === 'string' &&
+            imposterVotes[player.id].length > 0;
 
           return (
             <li
@@ -86,12 +102,16 @@ export function PlayersSidebar({ room, myPlayerId }: PlayersSidebarProps) {
                         <Mic className="w-3 h-3" aria-hidden="true" />
                         الراوي الحالي
                       </span>
-                    ) : hasVoted ? (
+                    ) : hasAnsweredImposter ? (
+                      <span className="text-emerald-400">أرسل إجابته</span>
+                    ) : room.phase === 'answering' ? (
+                      <span>يكتب الآن...</span>
+                    ) : hasVotedTwoLies || hasVotedImposter ? (
                       <span className="text-emerald-400">تم التصويت</span>
-                    ) : room.phase === 'voting' ? (
+                    ) : room.phase === 'voting' || room.phase === 'imposter_voting' ? (
                       <span>يفكر...</span>
                     ) : (
-                      <span>{isHost ? 'المضيف' : 'جاهز'}</span>
+                      <span>{isHost ? 'الليدر' : 'جاهز'}</span>
                     )}
                   </div>
                 </div>

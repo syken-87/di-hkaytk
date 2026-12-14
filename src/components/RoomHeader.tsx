@@ -1,10 +1,14 @@
 import { useState } from 'react';
 import { Check, Copy, LogOut, Volume2, VolumeX } from 'lucide-react';
+import { getGameModeLabel } from '../game/rules';
+import type { GameMode } from '../game/types';
 import { BrandEmblem } from './BrandEmblem';
 
 interface RoomHeaderProps {
   roomCode: string;
+  gameMode: GameMode;
   roundNumber?: number;
+  maxRounds?: number;
   isMuted: boolean;
   isConnected: boolean;
   onToggleMute: () => void;
@@ -13,7 +17,9 @@ interface RoomHeaderProps {
 
 export function RoomHeader({
   roomCode,
+  gameMode,
   roundNumber,
+  maxRounds,
   isMuted,
   isConnected,
   onToggleMute,
@@ -37,11 +43,17 @@ export function RoomHeader({
         <div className="flex items-center gap-2.5 min-w-0">
           <BrandEmblem className="w-8 h-8 shrink-0" />
           <span className="font-display text-base sm:text-lg font-extrabold tracking-tight text-[#F5F2EB] whitespace-nowrap truncate">
-            كذبتين وحقيقة
+            {getGameModeLabel(gameMode)}
           </span>
           {typeof roundNumber === 'number' && roundNumber > 0 && (
             <span className="hidden sm:inline text-xs font-medium text-slate-400 whitespace-nowrap">
               · الجولة <span className="tabular-nums">{roundNumber}</span>
+              {typeof maxRounds === 'number' && (
+                <>
+                  {' '}
+                  / <span className="tabular-nums">{maxRounds}</span>
+                </>
+              )}
             </span>
           )}
         </div>

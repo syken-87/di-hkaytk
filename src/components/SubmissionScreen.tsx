@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { CheckCircle2, Clock, PenLine, RefreshCw, Send, XCircle } from 'lucide-react';
-import { MAX_STORY_LENGTH, validateStories } from '../game/rules';
+import { getEffectiveSettings, MAX_STORY_LENGTH, validateStories } from '../game/rules';
 import type { RoomData } from '../game/types';
 import { PlayerAvatar } from './PlayerAvatar';
 
@@ -27,8 +27,9 @@ export function SubmissionScreen({
   const [localError, setLocalError] = useState<string | null>(null);
 
   const round = room.currentRound;
-  if (!round) return null;
+  if (!round || !round.storytellerId) return null;
 
+  const settings = getEffectiveSettings(room);
   const storyteller = room.players[round.storytellerId];
   const isStoryteller = round.storytellerId === myPlayerId;
   const isHost = room.hostId === myPlayerId;
@@ -61,7 +62,8 @@ export function SubmissionScreen({
           </div>
           <div className="space-y-2">
             <p className="text-sm font-medium text-amber-400">
-              الجولة <span className="tabular-nums">{round.roundNumber}</span> · مرحلة كتابة القصص
+              الجولة <span className="tabular-nums">{round.roundNumber}</span> من{' '}
+              <span className="tabular-nums">{settings.maxRounds}</span> · مرحلة كتابة القصص
             </p>
             <h1 className="font-display text-2xl font-extrabold text-[#F5F2EB] sm:text-3xl">
               دور <span className="text-amber-300">{storyteller?.name ?? 'الراوي'}</span> الآن
@@ -107,7 +109,8 @@ export function SubmissionScreen({
         <div className="flex items-center gap-2 text-sm font-semibold text-amber-400">
           <PenLine className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>
-            الجولة <span className="tabular-nums">{round.roundNumber}</span> · أنت الراوي في هذه الجولة
+            الجولة <span className="tabular-nums">{round.roundNumber}</span> من{' '}
+            <span className="tabular-nums">{settings.maxRounds}</span> · أنت الراوي في هذه الجولة
           </span>
         </div>
         <h1 className="font-display text-2xl font-extrabold text-[#F5F2EB] sm:text-3xl">

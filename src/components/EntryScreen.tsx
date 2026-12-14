@@ -208,17 +208,17 @@ export function EntryScreen({
         </section>
 
         {/* How to play cards — below form on mobile, beneath intro on desktop */}
-        <section aria-label="طريقة اللعب" className="lg:col-span-7 lg:row-start-2">
+        <section aria-label="الألعاب المتوفرة" className="lg:col-span-7 lg:row-start-2">
           <ol className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
             <li className="rounded-2xl border border-white/8 bg-[#121623] p-4 space-y-1.5">
               <span className="font-mono text-xs font-bold text-amber-400 tabular-nums">
                 01
               </span>
               <h2 className="font-display text-base font-bold text-[#F5F2EB]">
-                دور الراوي
+                كذبتين وحقيقة
               </h2>
               <p className="text-sm leading-relaxed text-slate-400">
-                في كل جولة يكتب راوٍ عشوائي قصتين كاذبتين وقصة واحدة حقيقية.
+                يكتب الراوي قصتين كاذبتين وحقيقة واحدة، والجميع يخمّن الصادقة قبل انتهاء الوقت.
               </p>
             </li>
             <li className="rounded-2xl border border-white/8 bg-[#121623] p-4 space-y-1.5">
@@ -226,10 +226,10 @@ export function EntryScreen({
                 02
               </span>
               <h2 className="font-display text-base font-bold text-[#F5F2EB]">
-                ٦٠ ثانية للتصويت
+                سؤال الإمبوستر
               </h2>
               <p className="text-sm leading-relaxed text-slate-400">
-                تُخلط القصص الثلاث عشوائياً ويصوّت الجميع للقصة التي يظنونها حقيقية.
+                سؤال سري مختلف للاعب واحد — ناقشوا الإجابات واكشفوا الإمبوستر بينكم!
               </p>
             </li>
             <li className="rounded-2xl border border-white/8 bg-[#121623] p-4 space-y-1.5">
@@ -237,10 +237,10 @@ export function EntryScreen({
                 03
               </span>
               <h2 className="font-display text-base font-bold text-[#F5F2EB]">
-                اكسب النقاط
+                منصة التتويج
               </h2>
               <p className="text-sm leading-relaxed text-slate-400">
-                كل لاعب يخمن القصة الحقيقية يحصل على نقطة وتُحدث لوحة الصدارة فوراً.
+                يختار الليدر عدد الجولات ووقت النقاش حتى إعلان البطل على المنصة النهائية.
               </p>
             </li>
           </ol>

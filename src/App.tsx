@@ -1,25 +1,42 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  advanceImposterAnswering,
+  castImposterVote,
   castVote,
   createRoom,
   ensureActiveHost,
+  finalizeImposterVotingPhase,
   finalizeVotingPhase,
   joinRoom,
   leaveRoom,
   reassignStoryteller,
+  returnToLobby,
   setupPlayerPresence,
+  showFinalPodium,
   startGameOrNextRound,
+  submitImposterAnswer,
   submitStories,
   subscribeConnectionState,
   subscribeServerTimeOffset,
   subscribeToRoom,
+  updateRoomSettings,
 } from './firebase/roomService';
-import { haveAllEligibleVoted, normalizeRoomCode } from './game/rules';
-import type { GamePhase, RoomData } from './game/types';
+import {
+  getEffectiveSettings,
+  haveAllConnectedAnswered,
+  haveAllConnectedVotedImposter,
+  haveAllEligibleVoted,
+  normalizeRoomCode,
+} from './game/rules';
+import type { GamePhase, RoomData, RoomSettings } from './game/types';
 import { EntryScreen } from './components/EntryScreen';
+import { ImposterAnsweringScreen } from './components/ImposterAnsweringScreen';
+import { ImposterResultsScreen } from './components/ImposterResultsScreen';
+import { ImposterVotingScreen } from './components/ImposterVotingScreen';
 import { LobbyScreen } from './components/LobbyScreen';
 import { PlayersSidebar } from './components/PlayersSidebar';
+import { PodiumScreen } from './components/PodiumScreen';
 import { ResultsScreen } from './components/ResultsScreen';
 import { RoomHeader } from './components/RoomHeader';
 import { SubmissionScreen } from './components/SubmissionScreen';
@@ -129,7 +146,6 @@ export default function App() {
         setRoomLoading(false);
 
         if (!nextRoom || !nextRoom.players?.[playerId]) {
-          // Room was deleted or player removed
           setRoom(null);
           setActiveRoomCode(null);
           writeSessionValue(SESSION_ROOM_KEY, '');
@@ -159,7 +175,7 @@ export default function App() {
   useEffect(() => {
     const phase = room?.phase ?? null;
     if (phase && prevPhaseRef.current && phase !== prevPhaseRef.current) {
-      if (phase === 'results') {
+      if (phase === 'results' || phase === 'podium') {
         playRevealSound();
       } else {
         playPhaseChangeSound();
@@ -177,14 +193,34 @@ export default function App() {
     }
   }, [room]);
 
-  // Automatic voting completion if a non-voted player disconnects mid-voting
+  // Automatic Two Lies voting completion if a non-voted player disconnects mid-voting
   useEffect(() => {
     if (!room || room.phase !== 'voting' || !room.currentRound || room.currentRound.scored) {
       return;
     }
     const { storytellerId, votes } = room.currentRound;
-    if (haveAllEligibleVoted(room.players, storytellerId, votes)) {
+    if (storytellerId && haveAllEligibleVoted(room.players, storytellerId, votes)) {
       finalizeVotingPhase(room.code, 'all_voted').catch(() => {});
+    }
+  }, [room]);
+
+  // Automatic Imposter answering advance if remaining connected players all answered
+  useEffect(() => {
+    if (!room || room.phase !== 'answering' || !room.currentRound) {
+      return;
+    }
+    if (haveAllConnectedAnswered(room.players, room.currentRound.answers)) {
+      advanceImposterAnswering(room.code, null, false, serverTimeOffset).catch(() => {});
+    }
+  }, [room, serverTimeOffset]);
+
+  // Automatic Imposter voting completion if remaining connected players all voted
+  useEffect(() => {
+    if (!room || room.phase !== 'imposter_voting' || !room.currentRound || room.currentRound.scored) {
+      return;
+    }
+    if (haveAllConnectedVotedImposter(room.players, room.currentRound.imposterVotes)) {
+      finalizeImposterVotingPhase(room.code, 'all_voted').catch(() => {});
     }
   }, [room]);
 
@@ -253,6 +289,19 @@ export default function App() {
     }
   }, [activeRoomCode, playerId, room?.phase]);
 
+  const handleUpdateSettings = useCallback(
+    async (partial: Partial<RoomSettings>) => {
+      if (!room) return;
+      setError(null);
+      try {
+        await updateRoomSettings(room.code, playerId, partial);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذر تحديث الإعدادات.');
+      }
+    },
+    [playerId, room]
+  );
+
   const handleStartOrNextRound = useCallback(async () => {
     if (!room) return;
     setIsBusy(true);
@@ -261,6 +310,32 @@ export default function App() {
       await startGameOrNextRound(room.code, playerId);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر بدء الجولة.');
+    } finally {
+      setIsBusy(false);
+    }
+  }, [playerId, room]);
+
+  const handleShowPodium = useCallback(async () => {
+    if (!room) return;
+    setIsBusy(true);
+    setError(null);
+    try {
+      await showFinalPodium(room.code, playerId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر عرض النتيجة النهائية.');
+    } finally {
+      setIsBusy(false);
+    }
+  }, [playerId, room]);
+
+  const handleReturnToLobby = useCallback(async () => {
+    if (!room) return;
+    setIsBusy(true);
+    setError(null);
+    try {
+      await returnToLobby(room.code, playerId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر العودة للوبي.');
     } finally {
       setIsBusy(false);
     }
@@ -312,10 +387,66 @@ export default function App() {
     [playerId, room]
   );
 
-  const handleTimerExpired = useCallback(async () => {
+  const handleTwoLiesTimerExpired = useCallback(async () => {
     if (!room) return;
     try {
       await finalizeVotingPhase(room.code, 'timeout');
+    } catch {
+      // another client may have finalized simultaneously
+    }
+  }, [room]);
+
+  const handleSubmitImposterAnswer = useCallback(
+    async (answer: string) => {
+      if (!room) return;
+      setIsBusy(true);
+      setError(null);
+      try {
+        await submitImposterAnswer(room.code, playerId, answer, serverTimeOffset);
+        playVoteSound();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذر إرسال إجابتك.');
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [playerId, room, serverTimeOffset]
+  );
+
+  const handleForceAdvanceAnswering = useCallback(async () => {
+    if (!room) return;
+    setIsBusy(true);
+    setError(null);
+    try {
+      await advanceImposterAnswering(room.code, playerId, true, serverTimeOffset);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر الانتقال للتصويت.');
+    } finally {
+      setIsBusy(false);
+    }
+  }, [playerId, room, serverTimeOffset]);
+
+  const handleCastImposterVote = useCallback(
+    async (targetPlayerId: string) => {
+      if (!room) return;
+      setIsBusy(true);
+      setError(null);
+      try {
+        await castImposterVote(room.code, playerId, targetPlayerId);
+        playVoteSound();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذر تسجيل صوتك.');
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [playerId, room]
+  );
+
+  const handleImposterTimerExpired = useCallback(async () => {
+    if (!room) return;
+    try {
+      await finalizeImposterVotingPhase(room.code, 'timeout');
     } catch {
       // another client may have finalized simultaneously
     }
@@ -348,11 +479,21 @@ export default function App() {
     );
   }
 
+  const settings = getEffectiveSettings(room);
+  const activeMode = room.currentRound?.gameMode ?? settings.gameMode;
+  const showSidebar =
+    room.phase === 'submission' ||
+    room.phase === 'voting' ||
+    room.phase === 'answering' ||
+    room.phase === 'imposter_voting';
+
   return (
     <div className="min-h-dvh flex flex-col">
       <RoomHeader
         roomCode={room.code}
-        roundNumber={room.currentRound?.roundNumber}
+        gameMode={activeMode}
+        roundNumber={room.phase === 'lobby' ? undefined : room.currentRound?.roundNumber}
+        maxRounds={settings.maxRounds}
         isMuted={muted}
         isConnected={isConnected}
         onToggleMute={handleToggleMute}
@@ -360,12 +501,12 @@ export default function App() {
       />
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
-        {room.phase === 'submission' || room.phase === 'voting' ? (
+        {showSidebar ? (
           <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
             <div className="lg:col-span-8">
               <AnimatePresence mode="wait">
                 <motion.div
-                  key={`${room.phase}-${room.currentRound?.roundNumber ?? 0}-${room.currentRound?.storytellerId ?? ''}`}
+                  key={`${room.phase}-${room.currentRound?.roundNumber ?? 0}-${room.currentRound?.storytellerId ?? room.currentRound?.questionId ?? ''}`}
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -8 }}
@@ -390,7 +531,30 @@ export default function App() {
                       isBusy={isBusy}
                       error={error}
                       onCastVote={handleCastVote}
-                      onTimerExpired={handleTimerExpired}
+                      onTimerExpired={handleTwoLiesTimerExpired}
+                    />
+                  )}
+
+                  {room.phase === 'answering' && (
+                    <ImposterAnsweringScreen
+                      room={room}
+                      myPlayerId={playerId}
+                      isBusy={isBusy}
+                      error={error}
+                      onSubmitAnswer={handleSubmitImposterAnswer}
+                      onForceAdvance={handleForceAdvanceAnswering}
+                    />
+                  )}
+
+                  {room.phase === 'imposter_voting' && (
+                    <ImposterVotingScreen
+                      room={room}
+                      myPlayerId={playerId}
+                      serverTimeOffset={serverTimeOffset}
+                      isBusy={isBusy}
+                      error={error}
+                      onCastImposterVote={handleCastImposterVote}
+                      onTimerExpired={handleImposterTimerExpired}
                     />
                   )}
                 </motion.div>
@@ -416,17 +580,40 @@ export default function App() {
                   myPlayerId={playerId}
                   isBusy={isBusy}
                   error={error}
+                  onUpdateSettings={handleUpdateSettings}
                   onStartGame={handleStartOrNextRound}
                 />
               )}
 
-              {room.phase === 'results' && (
+              {room.phase === 'results' && activeMode === 'two_lies' && (
                 <ResultsScreen
                   room={room}
                   myPlayerId={playerId}
                   isBusy={isBusy}
                   error={error}
                   onNextRound={handleStartOrNextRound}
+                  onShowPodium={handleShowPodium}
+                />
+              )}
+
+              {room.phase === 'results' && activeMode === 'imposter' && (
+                <ImposterResultsScreen
+                  room={room}
+                  myPlayerId={playerId}
+                  isBusy={isBusy}
+                  error={error}
+                  onNextRound={handleStartOrNextRound}
+                  onShowPodium={handleShowPodium}
+                />
+              )}
+
+              {room.phase === 'podium' && (
+                <PodiumScreen
+                  room={room}
+                  myPlayerId={playerId}
+                  isBusy={isBusy}
+                  error={error}
+                  onReturnToLobby={handleReturnToLobby}
                 />
               )}
             </motion.div>

@@ -2,7 +2,9 @@ import { ArrowLeft, CheckCircle2, Crown, Sparkles, Trophy, XCircle } from 'lucid
 import {
   formatStorytellerRevealedAr,
   getConnectedPlayers,
+  getEffectiveSettings,
   getSortedLeaderboard,
+  isFinalRound,
   MIN_PLAYERS_TO_START,
 } from '../game/rules';
 import type { RoomData } from '../game/types';
@@ -14,6 +16,7 @@ interface ResultsScreenProps {
   isBusy: boolean;
   error: string | null;
   onNextRound: () => Promise<void>;
+  onShowPodium: () => Promise<void>;
 }
 
 const OPTION_LABELS = ['القصة الأولى', 'القصة الثانية', 'القصة الثالثة'];
@@ -24,10 +27,15 @@ export function ResultsScreen({
   isBusy,
   error,
   onNextRound,
+  onShowPodium,
 }: ResultsScreenProps) {
   const round = room.currentRound;
-  if (!round || !round.stories || typeof round.trueStoryIndex !== 'number') return null;
+  if (!round || !round.stories || typeof round.trueStoryIndex !== 'number' || !round.storytellerId) {
+    return null;
+  }
 
+  const settings = getEffectiveSettings(room);
+  const finalRound = isFinalRound(room);
   const isHost = room.hostId === myPlayerId;
   const hostName = room.players[room.hostId]?.name ?? 'المضيف';
   const storyteller = room.players[round.storytellerId];
@@ -36,7 +44,7 @@ export function ResultsScreen({
   const myGuessCorrect = awardedIds.includes(myPlayerId);
   const isStoryteller = round.storytellerId === myPlayerId;
 
-  const leaderboard = getSortedLeaderboard(room.players, awardedIds);
+  const leaderboard = getSortedLeaderboard(room.players, awardedIds, round);
   const connectedCount = getConnectedPlayers(room.players).length;
   const canContinue = connectedCount >= MIN_PLAYERS_TO_START;
 
@@ -49,12 +57,13 @@ export function ResultsScreen({
 
   return (
     <div className="space-y-6">
-      {/* Round Outcome Banner + Host Next Round CTA above the fold */}
+      {/* Round Outcome Banner + Host Next Round / Final Winner CTA above the fold */}
       <section className="rounded-3xl border border-white/10 bg-[#121623] p-6 sm:p-7">
         <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-2">
             <p className="text-sm font-medium text-amber-400">
-              نتائج الجولة <span className="tabular-nums">{round.roundNumber}</span> · الراوي:{' '}
+              نتائج الجولة <span className="tabular-nums">{round.roundNumber}</span> من{' '}
+              <span className="tabular-nums">{settings.maxRounds}</span> · الراوي:{' '}
               <span className="font-bold text-[#F5F2EB]">{storyteller?.name ?? 'الراوي'}</span>
               {round.endedReason === 'timeout' && ' · انتهى الوقت'}
             </p>
@@ -78,16 +87,23 @@ export function ResultsScreen({
             {isHost ? (
               <button
                 type="button"
-                disabled={!canContinue || isBusy}
-                onClick={onNextRound}
+                disabled={(!finalRound && !canContinue) || isBusy}
+                onClick={finalRound ? onShowPodium : onNextRound}
                 className="inline-flex min-h-[52px] w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-amber-400 px-7 py-3 font-display text-base font-extrabold text-[#0B0D14] transition-transform hover:bg-amber-300 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
               >
-                <span>{isBusy ? 'جاري التحضير...' : 'الجولة التالية'}</span>
+                <span>
+                  {isBusy
+                    ? 'جاري التحضير...'
+                    : finalRound
+                      ? 'عرض الفائز النهائي'
+                      : 'الجولة التالية'}
+                </span>
                 <ArrowLeft className="w-5 h-5 shrink-0" aria-hidden="true" />
               </button>
             ) : (
               <p className="text-sm font-medium text-slate-300">
-                بانتظار <span className="font-bold text-amber-300">{hostName}</span> للجولة التالية...
+                بانتظار <span className="font-bold text-amber-300">{hostName}</span>{' '}
+                {finalRound ? 'لعرض الفائز النهائي...' : 'للجولة التالية...'}
               </p>
             )}
           </div>

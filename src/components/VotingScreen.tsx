@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Clock, Eye, Vote } from 'lucide-react';
 import {
-  VOTING_DURATION_MS,
   formatCountdown,
+  getEffectiveSettings,
   getEligibleVoterIds,
 } from '../game/rules';
 import type { RoomData } from '../game/types';
@@ -30,11 +30,13 @@ export function VotingScreen({
   onTimerExpired,
 }: VotingScreenProps) {
   const round = room.currentRound;
-  const votingEndsAt = round?.votingEndsAt ?? 0;
+  const settings = getEffectiveSettings(room);
+  const durationMs = (round?.timerDurationSeconds ?? settings.timerDurationSeconds) * 1000;
+  const timerEndTime = round?.timerEndTime ?? round?.votingEndsAt ?? 0;
 
   const computeRemaining = () => {
-    if (!votingEndsAt) return VOTING_DURATION_MS;
-    return Math.max(0, votingEndsAt - (Date.now() + serverTimeOffset));
+    if (!timerEndTime) return durationMs;
+    return Math.max(0, timerEndTime - (Date.now() + serverTimeOffset));
   };
 
   const [remainingMs, setRemainingMs] = useState<number>(computeRemaining);
@@ -64,9 +66,9 @@ export function VotingScreen({
 
     return () => window.clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [votingEndsAt, serverTimeOffset, round?.roundNumber]);
+  }, [timerEndTime, serverTimeOffset, round?.roundNumber]);
 
-  if (!round || !round.stories) return null;
+  if (!round || !round.stories || !round.storytellerId) return null;
 
   const storyteller = room.players[round.storytellerId];
   const isStoryteller = round.storytellerId === myPlayerId;
@@ -76,17 +78,18 @@ export function VotingScreen({
   const eligibleVoterIds = getEligibleVoterIds(room.players, round.storytellerId);
   const votedEligibleCount = eligibleVoterIds.filter((id) => typeof votes[id] === 'number').length;
 
-  const progressRatio = Math.max(0, Math.min(1, remainingMs / VOTING_DURATION_MS));
+  const progressRatio = Math.max(0, Math.min(1, durationMs > 0 ? remainingMs / durationMs : 0));
   const isUrgent = remainingMs <= 10_000;
 
   return (
     <div className="space-y-6">
-      {/* Header & Synchronized 60s Countdown */}
+      {/* Header & Synchronized Countdown */}
       <section className="rounded-3xl border border-white/10 bg-[#121623] p-6 sm:p-8 space-y-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-1.5">
             <p className="text-sm font-medium text-amber-400">
-              الجولة <span className="tabular-nums">{round.roundNumber}</span> · قصص{' '}
+              الجولة <span className="tabular-nums">{round.roundNumber}</span> من{' '}
+              <span className="tabular-nums">{settings.maxRounds}</span> · قصص{' '}
               <span className="font-bold text-[#F5F2EB]">{storyteller?.name ?? 'الراوي'}</span>
             </p>
             <h1 className="font-display text-2xl font-extrabold text-[#F5F2EB] sm:text-3xl">

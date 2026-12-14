@@ -1,12 +1,33 @@
 import { useState } from 'react';
-import { Check, Copy, Crown, Link2, Play, Users, WifiOff } from 'lucide-react';
 import {
+  Check,
+  Clock,
+  Copy,
+  Crown,
+  Drama,
+  Gamepad2,
+  Hash,
+  Link2,
+  Minus,
+  Play,
+  Plus,
+  Sparkles,
+  Users,
+  WifiOff,
+} from 'lucide-react';
+import {
+  MAX_ROUNDS,
+  MIN_PLAYERS_TO_START,
+  MIN_ROUNDS,
+  TIMER_OPTIONS,
   formatConnectedPlayersAr,
+  formatTimerDurationAr,
   getAllPlayers,
   getConnectedPlayers,
-  MIN_PLAYERS_TO_START,
+  getEffectiveSettings,
+  getGameModeLabel,
 } from '../game/rules';
-import type { RoomData } from '../game/types';
+import type { GameMode, RoomData, RoomSettings, TimerDurationSeconds } from '../game/types';
 import { PlayerAvatar } from './PlayerAvatar';
 
 interface LobbyScreenProps {
@@ -14,14 +35,33 @@ interface LobbyScreenProps {
   myPlayerId: string;
   isBusy: boolean;
   error: string | null;
+  onUpdateSettings: (partial: Partial<RoomSettings>) => Promise<void>;
   onStartGame: () => Promise<void>;
 }
+
+const GAME_MODE_OPTIONS: ReadonlyArray<{
+  mode: GameMode;
+  title: string;
+  subtitle: string;
+}> = [
+  {
+    mode: 'two_lies',
+    title: 'كذبتين وحقيقة',
+    subtitle: 'الراوي يكتب قصتين كاذبتين وحقيقة والجميع يخمّن الصادقة.',
+  },
+  {
+    mode: 'imposter',
+    title: 'سؤال الإمبوستر',
+    subtitle: 'سؤال سري مختلف لشخص واحد — ناقشوا الإجابات واكشفوا الإمبوستر!',
+  },
+];
 
 export function LobbyScreen({
   room,
   myPlayerId,
   isBusy,
   error,
+  onUpdateSettings,
   onStartGame,
 }: LobbyScreenProps) {
   const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
@@ -30,6 +70,7 @@ export function LobbyScreen({
   const isHost = room.hostId === myPlayerId;
   const hostName = room.players[room.hostId]?.name ?? 'المضيف';
   const canStart = connectedPlayers.length >= MIN_PLAYERS_TO_START;
+  const settings = getEffectiveSettings(room);
 
   const copyText = async (text: string, kind: 'code' | 'link') => {
     try {
@@ -46,8 +87,25 @@ export function LobbyScreen({
       ? `${window.location.origin}${window.location.pathname}?room=${room.code}`
       : room.code;
 
+  const handleSelectMode = (gameMode: GameMode) => {
+    if (!isHost || settings.gameMode === gameMode) return;
+    onUpdateSettings({ gameMode }).catch(() => {});
+  };
+
+  const handleChangeRounds = (nextRounds: number) => {
+    if (!isHost) return;
+    const clamped = Math.min(MAX_ROUNDS, Math.max(MIN_ROUNDS, nextRounds));
+    if (clamped === settings.maxRounds) return;
+    onUpdateSettings({ maxRounds: clamped }).catch(() => {});
+  };
+
+  const handleSelectTimer = (timerDurationSeconds: TimerDurationSeconds) => {
+    if (!isHost || settings.timerDurationSeconds === timerDurationSeconds) return;
+    onUpdateSettings({ timerDurationSeconds }).catch(() => {});
+  };
+
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
+    <div className="mx-auto max-w-5xl space-y-6">
       {/* Room Code Showcase */}
       <section className="rounded-3xl border border-white/10 bg-[#121623] p-6 sm:p-8">
         <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
@@ -56,10 +114,12 @@ export function LobbyScreen({
               غرفة الانتظار · شارك الرمز مع أصدقائك
             </p>
             <h1 className="font-display text-2xl font-extrabold text-[#F5F2EB] sm:text-3xl">
-              استعدوا للجولة الأولى
+              استعدوا لبدء {getGameModeLabel(settings.gameMode)}
             </h1>
             <p className="text-sm text-slate-400">
-              بمجرد انضمام الجميع، يضغط المضيف على زر بدء اللعبة لاختيار الراوي الأول عشوائياً.
+              {isHost
+                ? 'اضبط نوع اللعبة، عدد الجولات، ووقت النقاش ثم اضغط على بدء اللعبة.'
+                : `يضبط المضيف ${hostName} إعدادات الجولة الآن وستظهر لك التغييرات فوراً.`}
             </p>
           </div>
 
@@ -112,113 +172,335 @@ export function LobbyScreen({
         </div>
       </section>
 
-      {/* Live Joined Players Grid */}
-      <section className="rounded-3xl border border-white/10 bg-[#121623] p-6 sm:p-8 space-y-5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <Users className="w-5 h-5 text-amber-400" aria-hidden="true" />
-            <h2 className="font-display text-xl font-bold text-[#F5F2EB]">
-              اللاعبون المنضمون
-            </h2>
+      {/* Main 2-column Lobby Body: Settings + Players */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+        {/* Host Game Settings Panel (visible live to all players, editable only by Host) */}
+        <section
+          aria-label="إعدادات اللعبة"
+          className="rounded-3xl border border-white/10 bg-[#121623] p-6 space-y-6 lg:col-span-7"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <Gamepad2 className="w-5 h-5 text-amber-400" aria-hidden="true" />
+              <h2 className="font-display text-xl font-bold text-[#F5F2EB]">
+                إعدادات الغرفة
+              </h2>
+            </div>
+            <span className="text-xs font-medium text-slate-400">
+              {isHost ? 'أنت الليدر · يمكنك التعديل' : `تحكم الليدر (${hostName})`}
+            </span>
           </div>
-          <span
-            data-testid="lobby-player-count"
-            data-count={connectedPlayers.length}
-            className="text-sm font-medium text-slate-400 tabular-nums"
-          >
-            {formatConnectedPlayersAr(connectedPlayers.length)}
-          </span>
-        </div>
 
-        <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {allPlayers.map((player) => {
-            const isPlayerHost = player.id === room.hostId;
-            const isMe = player.id === myPlayerId;
-            return (
-              <li
-                key={player.id}
-                className="flex items-center justify-between gap-3 rounded-2xl border border-white/8 bg-[#171C2C] px-4 py-3.5"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <PlayerAvatar
-                    name={player.name}
-                    avatarIndex={player.avatarIndex}
-                    dimmed={!player.connected}
-                  />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className={`truncate font-semibold ${
-                          player.connected ? 'text-[#F5F2EB]' : 'text-slate-500 line-through'
-                        }`}
-                      >
-                        {player.name}
-                      </span>
-                      {isMe && (
-                        <span className="text-xs font-medium text-amber-400 shrink-0">
-                          (أنت)
+          {/* 1. Game Mode Selector */}
+          <div className="space-y-2.5">
+            <p className="text-sm font-semibold text-slate-200">اختيار اللعبة</p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" role="radiogroup" aria-label="اختيار اللعبة">
+              {GAME_MODE_OPTIONS.map((option) => {
+                const selected = settings.gameMode === option.mode;
+                const Icon = option.mode === 'imposter' ? Drama : Sparkles;
+
+                if (isHost) {
+                  return (
+                    <button
+                      key={option.mode}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      data-testid={`mode-option-${option.mode}`}
+                      onClick={() => handleSelectMode(option.mode)}
+                      className={`flex flex-col gap-1.5 rounded-2xl border p-4 text-right transition-colors ${
+                        selected
+                          ? 'border-amber-400 bg-amber-400/12'
+                          : 'border-white/10 bg-[#0B0D14] hover:border-white/25'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-2 font-display text-base font-extrabold text-[#F5F2EB]">
+                          <Icon
+                            className={`w-4 h-4 shrink-0 ${
+                              selected ? 'text-amber-300' : 'text-slate-400'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          {option.title}
                         </span>
+                        {selected && (
+                          <Check className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
+                        )}
+                      </div>
+                      <p className="text-xs leading-relaxed text-slate-400">{option.subtitle}</p>
+                    </button>
+                  );
+                }
+
+                return (
+                  <div
+                    key={option.mode}
+                    data-testid={`mode-display-${option.mode}`}
+                    data-selected={selected ? 'true' : 'false'}
+                    className={`flex flex-col gap-1.5 rounded-2xl border p-4 text-right ${
+                      selected
+                        ? 'border-amber-400/60 bg-amber-400/10'
+                        : 'border-white/6 bg-[#0B0D14]/60 opacity-55'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 font-display text-base font-extrabold text-[#F5F2EB]">
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            selected ? 'text-amber-300' : 'text-slate-500'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        {option.title}
+                      </span>
+                      {selected && (
+                        <Check className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
                       )}
                     </div>
-                    <p className="text-xs text-slate-400">
-                      {!player.connected ? (
-                        <span className="inline-flex items-center gap-1 text-rose-400">
-                          <WifiOff className="w-3 h-3" aria-hidden="true" />
-                          انقطع اتصاله
-                        </span>
-                      ) : isPlayerHost ? (
-                        'مضيف الغرفة'
-                      ) : (
-                        'جاهز للعب'
-                      )}
-                    </p>
+                    <p className="text-xs leading-relaxed text-slate-400">{option.subtitle}</p>
                   </div>
-                </div>
-                {isPlayerHost && (
-                  <Crown
-                    className="w-4 h-4 text-amber-400 shrink-0"
-                    aria-label="المضيف"
-                  />
-                )}
-              </li>
-            );
-          })}
-        </ul>
-
-        {error && (
-          <div
-            role="alert"
-            className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-sm font-medium text-rose-200"
-          >
-            {error}
-          </div>
-        )}
-
-        <div className="border-t border-white/8 pt-5">
-          {isHost ? (
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <p className="text-sm text-slate-400">
-                {canStart
-                  ? 'الجميع مستعد! اضغط لبدء الجولة الأولى.'
-                  : 'تحتاج إلى انضمام لاعب واحد آخر على الأقل لبدء اللعبة.'}
-              </p>
-              <button
-                type="button"
-                disabled={!canStart || isBusy}
-                onClick={onStartGame}
-                className="inline-flex min-h-[50px] items-center justify-center gap-2 rounded-xl bg-amber-400 px-8 py-3 font-display text-base font-extrabold text-[#0B0D14] transition-transform hover:bg-amber-300 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
-              >
-                <Play className="w-5 h-5 fill-current shrink-0" aria-hidden="true" />
-                <span>{isBusy ? 'جاري البدء...' : 'ابدأ اللعبة'}</span>
-              </button>
+                );
+              })}
             </div>
-          ) : (
-            <p className="text-center text-sm font-medium text-slate-300 py-1">
-              بانتظار المضيف <span className="font-bold text-amber-300">{hostName}</span> لبدء اللعبة...
+          </div>
+
+          {/* 2. Number of Rounds Selector (1 - 15) */}
+          <div className="space-y-2.5 border-t border-white/8 pt-5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Hash className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+                <label htmlFor="rounds-select" className="text-sm font-semibold text-slate-200">
+                  عدد الجولات (١ إلى ١٥)
+                </label>
+              </div>
+
+              {isHost ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="تقليل عدد الجولات"
+                    disabled={settings.maxRounds <= MIN_ROUNDS}
+                    onClick={() => handleChangeRounds(settings.maxRounds - 1)}
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/12 bg-[#0B0D14] text-slate-200 transition-colors hover:border-amber-400/50 hover:text-amber-300 disabled:opacity-35"
+                  >
+                    <Minus className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                  <select
+                    id="rounds-select"
+                    data-testid="rounds-select"
+                    value={settings.maxRounds}
+                    onChange={(e) => handleChangeRounds(Number(e.target.value))}
+                    className="min-h-[40px] rounded-xl border border-amber-400/35 bg-[#0B0D14] px-3 py-1.5 text-center font-mono text-base font-bold text-amber-300 tabular-nums focus:border-amber-400 focus:outline-none"
+                  >
+                    {Array.from({ length: MAX_ROUNDS }, (_, i) => i + 1).map((n) => (
+                      <option key={n} value={n} className="bg-[#121623] text-[#F5F2EB]">
+                        {n} {n === 1 ? 'جولة' : n === 2 ? 'جولتان' : n <= 10 ? 'جولات' : 'جولة'}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    aria-label="زيادة عدد الجولات"
+                    disabled={settings.maxRounds >= MAX_ROUNDS}
+                    onClick={() => handleChangeRounds(settings.maxRounds + 1)}
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/12 bg-[#0B0D14] text-slate-200 transition-colors hover:border-amber-400/50 hover:text-amber-300 disabled:opacity-35"
+                  >
+                    <Plus className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              ) : (
+                <span
+                  data-testid="rounds-readonly"
+                  className="font-mono text-base font-bold text-amber-300 tabular-nums"
+                >
+                  {settings.maxRounds}{' '}
+                  <span className="font-sans text-xs font-medium text-slate-400">
+                    {settings.maxRounds === 1 ? 'جولة' : settings.maxRounds === 2 ? 'جولتان' : settings.maxRounds <= 10 ? 'جولات' : 'جولة'}
+                  </span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* 3. Discussion & Voting Timer Selector */}
+          <div className="space-y-3 border-t border-white/8 pt-5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Clock className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+                <span className="text-sm font-semibold text-slate-200">
+                  وقت النقاش والتصويت
+                </span>
+              </div>
+              {!isHost && (
+                <span
+                  data-testid="timer-readonly"
+                  className="text-sm font-bold text-amber-300"
+                >
+                  {formatTimerDurationAr(settings.timerDurationSeconds)}
+                </span>
+              )}
+            </div>
+
+            <div
+              className="grid grid-cols-3 gap-2 sm:grid-cols-5"
+              role="radiogroup"
+              aria-label="وقت النقاش والتصويت"
+            >
+              {TIMER_OPTIONS.map((opt) => {
+                const selected = settings.timerDurationSeconds === opt.seconds;
+                if (isHost) {
+                  return (
+                    <button
+                      key={opt.seconds}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      data-testid={`timer-option-${opt.seconds}`}
+                      onClick={() => handleSelectTimer(opt.seconds)}
+                      className={`min-h-[44px] rounded-xl border px-2 py-2 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap ${
+                        selected
+                          ? 'border-amber-400 bg-amber-400 text-[#0B0D14]'
+                          : 'border-white/10 bg-[#0B0D14] text-slate-300 hover:border-white/25 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                }
+
+                return (
+                  <div
+                    key={opt.seconds}
+                    className={`flex min-h-[40px] items-center justify-center rounded-xl border px-2 py-1.5 text-xs font-bold whitespace-nowrap ${
+                      selected
+                        ? 'border-amber-400/60 bg-amber-400/15 text-amber-300'
+                        : 'border-white/6 bg-[#0B0D14]/60 text-slate-500'
+                    }`}
+                  >
+                    {opt.label}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* Live Joined Players & Start Button */}
+        <section className="rounded-3xl border border-white/10 bg-[#121623] p-6 space-y-5 lg:col-span-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <Users className="w-5 h-5 text-amber-400" aria-hidden="true" />
+              <h2 className="font-display text-xl font-bold text-[#F5F2EB]">
+                اللاعبون المنضمون
+              </h2>
+            </div>
+            <span
+              data-testid="lobby-player-count"
+              data-count={connectedPlayers.length}
+              className="text-xs sm:text-sm font-medium text-slate-400 tabular-nums"
+            >
+              {formatConnectedPlayersAr(connectedPlayers.length)}
+            </span>
+          </div>
+
+          <ul className="space-y-2.5">
+            {allPlayers.map((player) => {
+              const isPlayerHost = player.id === room.hostId;
+              const isMe = player.id === myPlayerId;
+              return (
+                <li
+                  key={player.id}
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-white/8 bg-[#171C2C] px-4 py-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <PlayerAvatar
+                      name={player.name}
+                      avatarIndex={player.avatarIndex}
+                      size="sm"
+                      dimmed={!player.connected}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`truncate text-sm font-semibold ${
+                            player.connected ? 'text-[#F5F2EB]' : 'text-slate-500 line-through'
+                          }`}
+                        >
+                          {player.name}
+                        </span>
+                        {isMe && (
+                          <span className="text-xs font-medium text-amber-400 shrink-0">
+                            (أنت)
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-400">
+                        {!player.connected ? (
+                          <span className="inline-flex items-center gap-1 text-rose-400">
+                            <WifiOff className="w-3 h-3" aria-hidden="true" />
+                            انقطع اتصاله
+                          </span>
+                        ) : isPlayerHost ? (
+                          'الليدر (مضيف الغرفة)'
+                        ) : (
+                          'جاهز للعب'
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  {isPlayerHost && (
+                    <Crown
+                      className="w-4 h-4 text-amber-400 shrink-0"
+                      aria-label="المضيف"
+                    />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+
+          {settings.gameMode === 'imposter' && connectedPlayers.length === 2 && (
+            <p className="text-xs text-amber-300/90">
+              ملاحظة: لعبة «سؤال الإمبوستر» تكون أمتع بـ ٣ لاعبين أو أكثر، ويمكنك البدء الآن أيضاً.
             </p>
           )}
-        </div>
-      </section>
+
+          {error && (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-sm font-medium text-rose-200"
+            >
+              {error}
+            </div>
+          )}
+
+          <div className="border-t border-white/8 pt-5">
+            {isHost ? (
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  disabled={!canStart || isBusy}
+                  onClick={onStartGame}
+                  className="inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-6 py-3 font-display text-base font-extrabold text-[#0B0D14] transition-transform hover:bg-amber-300 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+                >
+                  <Play className="w-5 h-5 fill-current shrink-0" aria-hidden="true" />
+                  <span>{isBusy ? 'جاري البدء...' : 'ابدأ اللعبة'}</span>
+                </button>
+                {!canStart && (
+                  <p className="text-center text-xs text-slate-400">
+                    تحتاج إلى انضمام لاعب واحد آخر على الأقل لبدء اللعبة.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="text-center text-sm font-medium text-slate-300 py-1">
+                بانتظار الليدر <span className="font-bold text-amber-300">{hostName}</span> لبدء اللعبة...
+              </p>
+            )}
+          </div>
+        </section>
+      </div>
     </div>
   );
 }
