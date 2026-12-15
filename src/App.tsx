@@ -1,27 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  advanceCardBattleRound,
   advanceImposterAnswering,
   castImposterVote,
   castVote,
   createRoom,
   ensureActiveHost,
+  finalizeCardShopByTimeout,
   finalizeImposterVotingPhase,
   finalizeVotingPhase,
   joinRoom,
   leaveRoom,
+  lockCardBattlePick,
   reassignStoryteller,
   returnToLobby,
+  selectPlayerTeam,
   setupPlayerPresence,
   showFinalPodium,
+  startCardBattleFromRoulette,
   startGameOrNextRound,
   submitImposterAnswer,
   submitStories,
   subscribeConnectionState,
   subscribeServerTimeOffset,
   subscribeToRoom,
+  syncCardBattleLoadout,
   updateRoomSettings,
 } from './firebase/roomService';
+import { CARD_BATTLE_TOTAL_ROUNDS } from './game/cardBattleRules';
 import {
   getEffectiveSettings,
   haveAllConnectedAnswered,
@@ -29,7 +36,16 @@ import {
   haveAllEligibleVoted,
   normalizeRoomCode,
 } from './game/rules';
-import type { GamePhase, RoomData, RoomSettings } from './game/types';
+import type {
+  GamePhase,
+  PlayerCardLoadout,
+  RoomData,
+  RoomSettings,
+  TeamColor,
+} from './game/types';
+import { CardBattleScreen } from './components/CardBattleScreen';
+import { CardRouletteScreen } from './components/CardRouletteScreen';
+import { CardShopScreen } from './components/CardShopScreen';
 import { EntryScreen } from './components/EntryScreen';
 import { ImposterAnsweringScreen } from './components/ImposterAnsweringScreen';
 import { ImposterResultsScreen } from './components/ImposterResultsScreen';
@@ -175,7 +191,7 @@ export default function App() {
   useEffect(() => {
     const phase = room?.phase ?? null;
     if (phase && prevPhaseRef.current && phase !== prevPhaseRef.current) {
-      if (phase === 'results' || phase === 'podium') {
+      if (phase === 'results' || phase === 'podium' || phase === 'card_roulette') {
         playRevealSound();
       } else {
         playPhaseChangeSound();
@@ -183,6 +199,15 @@ export default function App() {
     }
     prevPhaseRef.current = phase;
   }, [room?.phase]);
+
+  const prevCardStageRef = useRef<string | null>(null);
+  useEffect(() => {
+    const stage = room?.cardBattle?.round?.stage ?? null;
+    if (stage === 'clash' && prevCardStageRef.current === 'picking') {
+      playRevealSound();
+    }
+    prevCardStageRef.current = stage;
+  }, [room?.cardBattle?.round?.stage]);
 
   // Automatic host failover if host disconnects
   useEffect(() => {
@@ -302,18 +327,31 @@ export default function App() {
     [playerId, room]
   );
 
+  const handleSelectTeam = useCallback(
+    async (team: TeamColor) => {
+      if (!room) return;
+      setError(null);
+      try {
+        await selectPlayerTeam(room.code, playerId, team);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذر اختيار الفريق.');
+      }
+    },
+    [playerId, room]
+  );
+
   const handleStartOrNextRound = useCallback(async () => {
     if (!room) return;
     setIsBusy(true);
     setError(null);
     try {
-      await startGameOrNextRound(room.code, playerId);
+      await startGameOrNextRound(room.code, playerId, serverTimeOffset);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر بدء الجولة.');
     } finally {
       setIsBusy(false);
     }
-  }, [playerId, room]);
+  }, [playerId, room, serverTimeOffset]);
 
   const handleShowPodium = useCallback(async () => {
     if (!room) return;
@@ -452,6 +490,67 @@ export default function App() {
     }
   }, [room]);
 
+  const handleSyncCardLoadout = useCallback(
+    async (loadout: PlayerCardLoadout) => {
+      if (!room) return;
+      setError(null);
+      try {
+        await syncCardBattleLoadout(room.code, playerId, loadout, serverTimeOffset);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذر حفظ تشكيلتك.');
+      }
+    },
+    [playerId, room, serverTimeOffset]
+  );
+
+  const handleCardShopTimerExpired = useCallback(async () => {
+    if (!room) return;
+    try {
+      await finalizeCardShopByTimeout(room.code, serverTimeOffset);
+    } catch {
+      // another client may have finalized simultaneously
+    }
+  }, [room, serverTimeOffset]);
+
+  const handleRouletteComplete = useCallback(async () => {
+    if (!room) return;
+    try {
+      await startCardBattleFromRoulette(room.code);
+    } catch {
+      // another client may have started simultaneously
+    }
+  }, [room]);
+
+  const handleLockCardPick = useCallback(
+    async (cardId: string) => {
+      if (!room) return;
+      setIsBusy(true);
+      setError(null);
+      try {
+        await lockCardBattlePick(room.code, playerId, cardId, serverTimeOffset);
+        playVoteSound();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذر تثبيت البطاقة.');
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [playerId, room, serverTimeOffset]
+  );
+
+  const handleAdvanceCardRound = useCallback(async () => {
+    if (!room) return;
+    setIsBusy(true);
+    setError(null);
+    try {
+      await advanceCardBattleRound(room.code);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر الانتقال للجولة التالية.');
+    } finally {
+      setIsBusy(false);
+    }
+  }, [room]);
+
   if (!activeRoomCode) {
     return (
       <EntryScreen
@@ -480,7 +579,27 @@ export default function App() {
   }
 
   const settings = getEffectiveSettings(room);
-  const activeMode = room.currentRound?.gameMode ?? settings.gameMode;
+  const isCardBattlePhase =
+    room.phase === 'card_shop' ||
+    room.phase === 'card_roulette' ||
+    room.phase === 'card_battle';
+  const activeMode =
+    isCardBattlePhase || (room.phase === 'podium' && Boolean(room.cardBattle))
+      ? 'card_battle'
+      : (room.currentRound?.gameMode ?? settings.gameMode);
+
+  const headerRoundNumber =
+    room.phase === 'card_battle'
+      ? room.cardBattle?.round?.roundNumber
+      : room.phase === 'lobby' ||
+          room.phase === 'card_shop' ||
+          room.phase === 'card_roulette'
+        ? undefined
+        : room.currentRound?.roundNumber;
+
+  const headerMaxRounds =
+    activeMode === 'card_battle' ? CARD_BATTLE_TOTAL_ROUNDS : settings.maxRounds;
+
   const showSidebar =
     room.phase === 'submission' ||
     room.phase === 'voting' ||
@@ -492,8 +611,8 @@ export default function App() {
       <RoomHeader
         roomCode={room.code}
         gameMode={activeMode}
-        roundNumber={room.phase === 'lobby' ? undefined : room.currentRound?.roundNumber}
-        maxRounds={settings.maxRounds}
+        roundNumber={headerRoundNumber}
+        maxRounds={headerMaxRounds}
         isMuted={muted}
         isConnected={isConnected}
         onToggleMute={handleToggleMute}
@@ -568,7 +687,7 @@ export default function App() {
         ) : (
           <AnimatePresence mode="wait">
             <motion.div
-              key={`${room.phase}-${room.currentRound?.roundNumber ?? 0}`}
+              key={`${room.phase}-${room.currentRound?.roundNumber ?? room.cardBattle?.round?.roundNumber ?? 0}`}
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -8 }}
@@ -581,7 +700,40 @@ export default function App() {
                   isBusy={isBusy}
                   error={error}
                   onUpdateSettings={handleUpdateSettings}
+                  onSelectTeam={handleSelectTeam}
                   onStartGame={handleStartOrNextRound}
+                />
+              )}
+
+              {room.phase === 'card_shop' && (
+                <CardShopScreen
+                  room={room}
+                  myPlayerId={playerId}
+                  serverTimeOffset={serverTimeOffset}
+                  isBusy={isBusy}
+                  error={error}
+                  onSyncLoadout={handleSyncCardLoadout}
+                  onShopTimerExpired={handleCardShopTimerExpired}
+                />
+              )}
+
+              {room.phase === 'card_roulette' && (
+                <CardRouletteScreen
+                  room={room}
+                  serverTimeOffset={serverTimeOffset}
+                  onRouletteComplete={handleRouletteComplete}
+                />
+              )}
+
+              {room.phase === 'card_battle' && (
+                <CardBattleScreen
+                  room={room}
+                  myPlayerId={playerId}
+                  serverTimeOffset={serverTimeOffset}
+                  isBusy={isBusy}
+                  error={error}
+                  onLockPick={handleLockCardPick}
+                  onAdvanceRound={handleAdvanceCardRound}
                 />
               )}
 

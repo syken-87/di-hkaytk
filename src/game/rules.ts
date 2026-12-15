@@ -31,6 +31,7 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   gameMode: 'two_lies',
   maxRounds: DEFAULT_MAX_ROUNDS,
   timerDurationSeconds: 60,
+  cardSubMode: '1v1',
 };
 
 // Unambiguous uppercase alphabet (omits I, L, O to prevent misreading room codes)
@@ -38,7 +39,12 @@ const ROOM_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ';
 
 export function getEffectiveSettings(room: Pick<RoomData, 'settings'> | null | undefined): RoomSettings {
   const s = room?.settings;
-  const gameMode: GameMode = s?.gameMode === 'imposter' ? 'imposter' : 'two_lies';
+  const gameMode: GameMode =
+    s?.gameMode === 'imposter'
+      ? 'imposter'
+      : s?.gameMode === 'card_battle'
+        ? 'card_battle'
+        : 'two_lies';
   const rawMax = typeof s?.maxRounds === 'number' ? Math.round(s.maxRounds) : DEFAULT_MAX_ROUNDS;
   const maxRounds = Math.min(MAX_ROUNDS, Math.max(MIN_ROUNDS, rawMax));
   const validTimers: TimerDurationSeconds[] = [60, 120, 180, 240, 300];
@@ -47,12 +53,15 @@ export function getEffectiveSettings(room: Pick<RoomData, 'settings'> | null | u
   )
     ? (s!.timerDurationSeconds as TimerDurationSeconds)
     : 60;
+  const cardSubMode = s?.cardSubMode === '2v2' ? '2v2' : '1v1';
 
-  return { gameMode, maxRounds, timerDurationSeconds };
+  return { gameMode, maxRounds, timerDurationSeconds, cardSubMode };
 }
 
 export function getGameModeLabel(mode: GameMode): string {
-  return mode === 'imposter' ? 'سؤال الإمبوستر' : 'كذبتين وحقيقة';
+  if (mode === 'imposter') return 'سؤال الإمبوستر';
+  if (mode === 'card_battle') return 'معركة البطاقات DZ';
+  return 'كذبتين وحقيقة';
 }
 
 export function formatTimerDurationAr(seconds: number): string {

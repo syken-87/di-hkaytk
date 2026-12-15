@@ -12,6 +12,17 @@ import {
 import { db } from './config';
 import { IMPOSTER_QUESTIONS } from '../game/questions';
 import {
+  CARD_BATTLE_ROULETTE_DURATION_MS,
+  CARD_BATTLE_SQUAD_SIZE,
+  advanceCardBattleAfterClash,
+  applyCardPickAndMaybeResolve,
+  autoFillLoadout,
+  createInitialLoadout,
+  haveAllFightersReadyInShop,
+  pickRandomMapAndSeason,
+  validateCardBattleLobbyReady,
+} from '../game/cardBattleRules';
+import {
   DEFAULT_ROOM_SETTINGS,
   MIN_PLAYERS_TO_START,
   advanceImposterToVoting,
@@ -30,7 +41,15 @@ import {
   selectNextStoryteller,
   shuffleStoriesOnce,
 } from '../game/rules';
-import type { Player, RoomData, RoomSettings, RoundEndReason } from '../game/types';
+import type {
+  CardBattleState,
+  Player,
+  PlayerCardLoadout,
+  RoomData,
+  RoomSettings,
+  RoundEndReason,
+  TeamColor,
+} from '../game/types';
 
 const ROOMS_PATH = 'rooms';
 
@@ -122,6 +141,7 @@ export async function createRoom(
     joinedAt: now,
     hasBeenStoryteller: false,
     avatarIndex: Math.floor(Math.random() * 8),
+    team: 'red',
   };
 
   for (let attempt = 0; attempt < 10; attempt++) {
@@ -177,6 +197,11 @@ export async function joinRoom(
     return code;
   }
 
+  const connectedPlayers = getConnectedPlayers(room.players);
+  const redCount = connectedPlayers.filter((p) => p.team === 'red').length;
+  const blueCount = connectedPlayers.filter((p) => p.team === 'blue').length;
+  const defaultTeam: TeamColor = redCount <= blueCount ? 'red' : 'blue';
+
   const existingCount = Object.keys(room.players ?? {}).length;
   const now = Date.now() + serverTimeOffset;
   const newPlayer: Player = {
@@ -187,6 +212,7 @@ export async function joinRoom(
     joinedAt: now,
     hasBeenStoryteller: false,
     avatarIndex: existingCount % 8,
+    team: defaultTeam,
   };
 
   await set(playerRef(code, playerId), stripUndefinedDeep(newPlayer));
@@ -242,16 +268,51 @@ export async function updateRoomSettings(
       return undefined;
     }
 
+    const prev = getEffectiveSettings(current);
+    // Default Shop/Draft timer to 120s when switching into Card Battle mode
+    const autoTimer =
+      partial.gameMode === 'card_battle' &&
+      prev.gameMode !== 'card_battle' &&
+      partial.timerDurationSeconds === undefined
+        ? 120
+        : partial.timerDurationSeconds ?? prev.timerDurationSeconds;
+
     const merged = getEffectiveSettings({
       settings: {
-        ...getEffectiveSettings(current),
+        ...prev,
         ...partial,
+        timerDurationSeconds: autoTimer,
       },
     });
+
+    // If switching to 2v2, auto-balance unassigned connected players into Red/Blue (max 2 each)
+    let updatedPlayers = current.players;
+    if (merged.gameMode === 'card_battle' && merged.cardSubMode === '2v2' && current.players) {
+      const nextPlayers: Record<string, Player> = { ...current.players };
+      const connected = getConnectedPlayers(nextPlayers);
+      let redCount = connected.filter((p) => p.team === 'red').length;
+      let blueCount = connected.filter((p) => p.team === 'blue').length;
+
+      for (const p of connected) {
+        if (!p.team || (p.team === 'red' && redCount > 2) || (p.team === 'blue' && blueCount > 2)) {
+          if (redCount < 2) {
+            if (p.team === 'blue') blueCount--;
+            nextPlayers[p.id] = { ...p, team: 'red' };
+            redCount++;
+          } else if (blueCount < 2) {
+            if (p.team === 'red') redCount--;
+            nextPlayers[p.id] = { ...p, team: 'blue' };
+            blueCount++;
+          }
+        }
+      }
+      updatedPlayers = nextPlayers;
+    }
 
     return stripUndefinedDeep({
       ...current,
       settings: merged,
+      players: updatedPlayers,
     } satisfies RoomData);
   });
 
@@ -260,7 +321,51 @@ export async function updateRoomSettings(
   }
 }
 
-export async function startGameOrNextRound(code: string, requesterId: string): Promise<void> {
+export async function selectPlayerTeam(
+  code: string,
+  playerId: string,
+  team: TeamColor
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'lobby' || !current.players?.[playerId]) {
+      return undefined;
+    }
+
+    const connected = getConnectedPlayers(current.players);
+    const currentTeamCount = connected.filter((p) => p.id !== playerId && p.team === team).length;
+    if (currentTeamCount >= 2) {
+      rejectionMessage =
+        team === 'red'
+          ? 'الفريق الأحمر ممتلئ بالفعل (لاعبان كحد أقصى).'
+          : 'الفريق الأزرق ممتلئ بالفعل (لاعبان كحد أقصى).';
+      return undefined;
+    }
+
+    return stripUndefinedDeep({
+      ...current,
+      players: {
+        ...current.players,
+        [playerId]: {
+          ...current.players[playerId],
+          team,
+        },
+      },
+    } satisfies RoomData);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function startGameOrNextRound(
+  code: string,
+  requesterId: string,
+  serverTimeOffset = 0
+): Promise<void> {
   const normalized = normalizeRoomCode(code);
   let rejectionMessage: string | null = null;
 
@@ -274,13 +379,66 @@ export async function startGameOrNextRound(code: string, requesterId: string): P
       return undefined;
     }
 
+    const settings = getEffectiveSettings(current);
+
+    // ------------------------------------------------------------
+    // Mode 3: "معركة البطاقات DZ" (Algerian Meme Card Battle)
+    // ------------------------------------------------------------
+    if (settings.gameMode === 'card_battle' && current.phase === 'lobby') {
+      const subMode = settings.cardSubMode ?? '1v1';
+      const check = validateCardBattleLobbyReady(current.players, subMode);
+      if (!check.ok) {
+        rejectionMessage = check.reason;
+        return undefined;
+      }
+
+      const resetPlayers: Record<string, Player> = {};
+      for (const [id, player] of Object.entries(current.players)) {
+        if (!player) continue;
+        resetPlayers[id] = {
+          ...player,
+          score: 0,
+        };
+      }
+
+      const loadouts: Record<string, PlayerCardLoadout> = {};
+      for (const fighterId of check.fighterIds) {
+        loadouts[fighterId] = createInitialLoadout();
+      }
+
+      const shopDurationSeconds = settings.timerDurationSeconds;
+      const shopEndsAt = Date.now() + serverTimeOffset + shopDurationSeconds * 1000;
+
+      const cardBattle: CardBattleState = {
+        subMode,
+        fighterIds: check.fighterIds,
+        teams: check.teams,
+        teamScores: subMode === '2v2' ? { red: 0, blue: 0 } : undefined,
+        shopEndsAt,
+        shopDurationSeconds,
+        loadouts,
+      };
+
+      return stripUndefinedDeep({
+        code: current.code,
+        hostId: current.hostId,
+        createdAt: current.createdAt,
+        settings,
+        phase: 'card_shop',
+        players: resetPlayers,
+        cardBattle,
+      } satisfies RoomData);
+    }
+
+    // ------------------------------------------------------------
+    // Modes 1 & 2: Two Lies & Imposter Question
+    // ------------------------------------------------------------
     const connected = getConnectedPlayers(current.players);
     if (connected.length < MIN_PLAYERS_TO_START) {
       rejectionMessage = 'تحتاج إلى لاعبين متصلين على الأقل لبدء اللعبة.';
       return undefined;
     }
 
-    const settings = getEffectiveSettings(current);
     const isFreshMatch = current.phase === 'lobby';
     const nextRoundNumber = isFreshMatch ? 1 : (current.currentRound?.roundNumber ?? 0) + 1;
 
@@ -291,7 +449,6 @@ export async function startGameOrNextRound(code: string, requesterId: string): P
       } satisfies RoomData);
     }
 
-    // Imposter Question mode ("سؤال الإمبوستر")
     if (settings.gameMode === 'imposter') {
       const existingUsed = isFreshMatch ? [] : current.usedQuestionIds ?? [];
       const { question, nextUsedIds } = pickUnusedQuestion(IMPOSTER_QUESTIONS, existingUsed);
@@ -332,7 +489,7 @@ export async function startGameOrNextRound(code: string, requesterId: string): P
       } satisfies RoomData);
     }
 
-    // Existing Two Lies & A Truth mode ("كذبتين وحقيقة")
+    // Mode 1: Two Lies & A Truth
     const basePlayers: Record<string, Player> = {};
     for (const [id, player] of Object.entries(current.players)) {
       if (!player) continue;
@@ -421,7 +578,6 @@ export async function returnToLobby(code: string, requesterId: string): Promise<
     const resetPlayers: Record<string, Player> = {};
     for (const [id, player] of Object.entries(current.players ?? {})) {
       if (!player) continue;
-      // Drop offline players when returning to lobby so the new match roster stays clean
       if (!player.connected && id !== current.hostId) continue;
       resetPlayers[id] = {
         ...player,
@@ -664,5 +820,173 @@ export async function finalizeImposterVotingPhase(
       return undefined;
     }
     return stripUndefinedDeep(finalizeImposterRoundScoring(current, reason));
+  });
+}
+
+// ============================================================
+// Card Battle DZ ("معركة البطاقات DZ") Actions
+// ============================================================
+
+export async function syncCardBattleLoadout(
+  code: string,
+  playerId: string,
+  loadout: PlayerCardLoadout,
+  serverTimeOffset: number
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'card_shop' || !current.cardBattle) {
+      return undefined;
+    }
+    if (!current.cardBattle.fighterIds.includes(playerId)) {
+      return undefined;
+    }
+
+    const sanitizedLoadout: PlayerCardLoadout = {
+      budget: Math.max(0, loadout.budget),
+      cardIds: (loadout.cardIds ?? []).slice(0, CARD_BATTLE_SQUAD_SIZE),
+      equippedWeapons: loadout.equippedWeapons ?? {},
+      ready: Boolean(loadout.ready && (loadout.cardIds ?? []).length === CARD_BATTLE_SQUAD_SIZE),
+      usedCardIds: [],
+    };
+
+    const nextCardBattle: CardBattleState = {
+      ...current.cardBattle,
+      loadouts: {
+        ...current.cardBattle.loadouts,
+        [playerId]: sanitizedLoadout,
+      },
+    };
+
+    if (haveAllFightersReadyInShop(nextCardBattle)) {
+      const { map, season } = pickRandomMapAndSeason();
+      const now = Date.now() + serverTimeOffset;
+      return stripUndefinedDeep({
+        ...current,
+        phase: 'card_roulette',
+        cardBattle: {
+          ...nextCardBattle,
+          mapId: map.id,
+          season,
+          rouletteEndsAt: now + CARD_BATTLE_ROULETTE_DURATION_MS,
+        },
+      } satisfies RoomData);
+    }
+
+    return stripUndefinedDeep({
+      ...current,
+      cardBattle: nextCardBattle,
+    } satisfies RoomData);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function finalizeCardShopByTimeout(
+  code: string,
+  serverTimeOffset: number
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'card_shop' || !current.cardBattle) {
+      return undefined;
+    }
+
+    const completedLoadouts: Record<string, PlayerCardLoadout> = {};
+    for (const fighterId of current.cardBattle.fighterIds) {
+      const existing = current.cardBattle.loadouts?.[fighterId] ?? createInitialLoadout();
+      const filled =
+        (existing.cardIds?.length ?? 0) < CARD_BATTLE_SQUAD_SIZE
+          ? autoFillLoadout(existing)
+          : existing;
+      completedLoadouts[fighterId] = {
+        ...filled,
+        ready: true,
+        usedCardIds: [],
+      };
+    }
+
+    const { map, season } = pickRandomMapAndSeason();
+    const now = Date.now() + serverTimeOffset;
+
+    return stripUndefinedDeep({
+      ...current,
+      phase: 'card_roulette',
+      cardBattle: {
+        ...current.cardBattle,
+        loadouts: completedLoadouts,
+        mapId: map.id,
+        season,
+        rouletteEndsAt: now + CARD_BATTLE_ROULETTE_DURATION_MS,
+      },
+    } satisfies RoomData);
+  });
+}
+
+export async function startCardBattleFromRoulette(code: string): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'card_roulette' || !current.cardBattle) {
+      return undefined;
+    }
+    return stripUndefinedDeep({
+      ...current,
+      phase: 'card_battle',
+      cardBattle: {
+        ...current.cardBattle,
+        round: {
+          roundNumber: 1,
+          stage: 'picking',
+          picks: {},
+          scored: false,
+        },
+      },
+    } satisfies RoomData);
+  });
+}
+
+export async function lockCardBattlePick(
+  code: string,
+  playerId: string,
+  cardId: string,
+  serverTimeOffset: number
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current) return current;
+    const now = Date.now() + serverTimeOffset;
+    const outcome = applyCardPickAndMaybeResolve(current, playerId, cardId, now);
+    if (!outcome.accepted) {
+      rejectionMessage = outcome.reason ?? 'تعذر تثبيت البطاقة.';
+      return undefined;
+    }
+    return stripUndefinedDeep(outcome.nextRoom);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function advanceCardBattleRound(code: string): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (
+      !current ||
+      current.phase !== 'card_battle' ||
+      current.cardBattle?.round?.stage !== 'clash'
+    ) {
+      return undefined;
+    }
+    return stripUndefinedDeep(advanceCardBattleAfterClash(current));
   });
 }

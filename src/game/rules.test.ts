@@ -79,6 +79,7 @@ test('getEffectiveSettings clamps rounds 1..15 and validates timers 60..300', ()
     gameMode: 'two_lies',
     maxRounds: 5,
     timerDurationSeconds: 60,
+    cardSubMode: '1v1',
   });
 
   const clamped = getEffectiveSettings({

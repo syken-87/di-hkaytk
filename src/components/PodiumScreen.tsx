@@ -1,5 +1,6 @@
 import { motion } from 'motion/react';
-import { Award, Crown, RotateCcw, Trophy } from 'lucide-react';
+import { Award, Crown, RotateCcw, Shield, Trophy } from 'lucide-react';
+import { CARD_BATTLE_TOTAL_ROUNDS } from '../game/cardBattleRules';
 import {
   getEffectiveSettings,
   getGameModeLabel,
@@ -24,6 +25,10 @@ export function PodiumScreen({
   onReturnToLobby,
 }: PodiumScreenProps) {
   const settings = getEffectiveSettings(room);
+  const cb = room.cardBattle;
+  const isCardBattle = Boolean(cb);
+  const isCard2v2 = cb?.subMode === '2v2';
+
   const leaderboard = getSortedLeaderboard(room.players);
   const isHost = room.hostId === myPlayerId;
   const hostName = room.players[room.hostId]?.name ?? 'المضيف';
@@ -33,10 +38,27 @@ export function PodiumScreen({
   const topThree = leaderboard.slice(0, 3);
   const restPlayers = leaderboard.slice(3);
 
-  // Order podium slots visually: [2nd, 1st, 3rd] on desktop for classic elevated center podium
   const first = topThree[0];
   const second = topThree[1];
   const third = topThree[2];
+
+  const redScore = cb?.teamScores?.red ?? 0;
+  const blueScore = cb?.teamScores?.blue ?? 0;
+  const redPlayers = (cb?.fighterIds ?? [])
+    .map((id) => room.players[id])
+    .filter((p): p is NonNullable<typeof p> => Boolean(p && p.team === 'red'));
+  const bluePlayers = (cb?.fighterIds ?? [])
+    .map((id) => room.players[id])
+    .filter((p): p is NonNullable<typeof p> => Boolean(p && p.team === 'blue'));
+
+  const teamHeadline =
+    redScore > blueScore
+      ? 'الفريق الأحمر ينتصر في المعركة!'
+      : blueScore > redScore
+        ? 'الفريق الأزرق ينتصر في المعركة!'
+        : 'تعادل مثير بين الفريق الأحمر والأزرق!';
+
+  const totalRoundsCount = isCardBattle ? CARD_BATTLE_TOTAL_ROUNDS : settings.maxRounds;
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -58,111 +80,231 @@ export function PodiumScreen({
           </div>
 
           <p className="text-sm font-medium text-amber-400">
-            النتيجة النهائية · {getGameModeLabel(settings.gameMode)} ·{' '}
-            <span className="tabular-nums">{settings.maxRounds}</span>{' '}
-            {settings.maxRounds === 1 ? 'جولة' : settings.maxRounds === 2 ? 'جولتان' : 'جولات'}
+            <span>النتيجة النهائية</span>
+            {' · '}
+            <bdi>{getGameModeLabel(isCardBattle ? 'card_battle' : settings.gameMode)}</bdi>
+            {isCardBattle && cb && (
+              <>
+                {' '}
+                <span dir="ltr" className="inline-block font-mono">
+                  ({cb.subMode})
+                </span>
+              </>
+            )}
+            {' · '}
+            <span className="tabular-nums">
+              {totalRoundsCount}{' '}
+              {totalRoundsCount === 1 ? 'جولة' : totalRoundsCount === 2 ? 'جولتان' : 'جولات'}
+            </span>
           </p>
 
           <h1
             data-testid="podium-winner-headline"
             className="font-display text-3xl font-black text-[#F5F2EB] sm:text-4xl"
           >
-            {winners.length > 1
-              ? `تعادل في الصدارة: ${winners.map((w) => w.player.name).join(' و ')}`
-              : `الفائز بالمركز الأول: ${first?.player.name ?? 'البطل'}!`}
+            {isCard2v2
+              ? teamHeadline
+              : winners.length > 1
+                ? `تعادل في الصدارة: ${winners.map((w) => w.player.name).join(' و ')}`
+                : `الفائز بالمركز الأول: ${first?.player.name ?? 'البطل'}!`}
           </h1>
 
-          <p className="text-sm sm:text-base text-slate-300">
-            مباراة رائعة! أعلى رصيد في هذه الجلسة{' '}
-            <strong className="font-mono font-bold text-amber-300 tabular-nums">{topScore}</strong>{' '}
-            {topScore === 1 ? 'نقطة' : topScore === 2 ? 'نقطتان' : 'نقاط'}.
-          </p>
+          {isCard2v2 ? (
+            <p className="text-sm sm:text-base text-slate-300">
+              انتهت جميع جولات معركة البطاقات DZ الست بنتيجة{' '}
+              <strong className="font-mono font-bold text-rose-300 tabular-nums">{redScore}</strong>{' '}
+              مقابل{' '}
+              <strong className="font-mono font-bold text-sky-300 tabular-nums">{blueScore}</strong>.
+            </p>
+          ) : (
+            <p className="text-sm sm:text-base text-slate-300">
+              مباراة رائعة! أعلى رصيد في هذه الجلسة{' '}
+              <strong className="font-mono font-bold text-amber-300 tabular-nums">{topScore}</strong>{' '}
+              {topScore === 1 ? 'نقطة' : topScore === 2 ? 'نقطتان' : 'نقاط'}.
+            </p>
+          )}
         </motion.div>
 
-        {/* Classic Top 3 Podium */}
-        <div className="relative grid grid-cols-1 items-end gap-4 pt-4 sm:grid-cols-3">
-          {/* 2nd Place */}
-          {second ? (
+        {isCard2v2 ? (
+          /* 2v2 Team Victory Cards */
+          <div className="relative grid grid-cols-1 gap-4 pt-3 sm:grid-cols-2">
+            <motion.div
+              initial={{ y: 16, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              transition={{ delay: 0.05, duration: 0.3 }}
+              className={`rounded-2xl border p-5 space-y-4 text-right ${
+                redScore > blueScore
+                  ? 'border-amber-400/60 bg-rose-500/14 shadow-xl shadow-rose-500/10'
+                  : 'border-rose-500/25 bg-[#171C2C]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Shield className="w-5 h-5 text-rose-400" aria-hidden="true" />
+                  <h2 className="font-display text-lg font-extrabold text-rose-200">
+                    الفريق الأحمر
+                  </h2>
+                </div>
+                {redScore > blueScore && (
+                  <Crown className="w-5 h-5 text-amber-300" aria-label="الفريق الفائز" />
+                )}
+              </div>
+              <p className="font-mono text-4xl font-black text-rose-300 tabular-nums">
+                {redScore}{' '}
+                <span className="font-sans text-sm font-semibold text-slate-300">نقطة</span>
+              </p>
+              <ul className="space-y-2 border-t border-white/10 pt-3">
+                {redPlayers.map((p) => (
+                  <li key={p.id} className="flex items-center gap-2.5">
+                    <PlayerAvatar name={p.name} avatarIndex={p.avatarIndex} size="sm" />
+                    <span className="text-sm font-bold text-[#F5F2EB] truncate">
+                      {p.name}
+                      {p.id === myPlayerId && (
+                        <span className="mr-1 text-xs text-amber-400">(أنت)</span>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </motion.div>
+
             <motion.div
               initial={{ y: 16, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
               transition={{ delay: 0.12, duration: 0.3 }}
-              className="order-2 sm:order-1 flex flex-col items-center gap-3 rounded-2xl border border-slate-400/25 bg-[#171C2C] p-5 sm:min-h-[188px] sm:justify-end"
+              className={`rounded-2xl border p-5 space-y-4 text-right ${
+                blueScore > redScore
+                  ? 'border-amber-400/60 bg-sky-500/14 shadow-xl shadow-sky-500/10'
+                  : 'border-sky-500/25 bg-[#171C2C]'
+              }`}
             >
-              <Award className="w-5 h-5 text-slate-300" aria-hidden="true" />
-              <PlayerAvatar
-                name={second.player.name}
-                avatarIndex={second.player.avatarIndex}
-                size="md"
-              />
-              <div className="space-y-0.5 text-center">
-                <p className="font-mono text-xs font-bold text-slate-400">المركز #{second.rank}</p>
-                <p className="font-display text-lg font-bold text-[#F5F2EB] truncate max-w-[180px]">
-                  {second.player.name}
-                </p>
-                <p className="font-mono text-xl font-bold text-slate-200 tabular-nums">
-                  {second.player.score} <span className="text-xs font-sans text-slate-400">نقطة</span>
-                </p>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Shield className="w-5 h-5 text-sky-400" aria-hidden="true" />
+                  <h2 className="font-display text-lg font-extrabold text-sky-200">
+                    الفريق الأزرق
+                  </h2>
+                </div>
+                {blueScore > redScore && (
+                  <Crown className="w-5 h-5 text-amber-300" aria-label="الفريق الفائز" />
+                )}
               </div>
+              <p className="font-mono text-4xl font-black text-sky-300 tabular-nums">
+                {blueScore}{' '}
+                <span className="font-sans text-sm font-semibold text-slate-300">نقطة</span>
+              </p>
+              <ul className="space-y-2 border-t border-white/10 pt-3">
+                {bluePlayers.map((p) => (
+                  <li key={p.id} className="flex items-center gap-2.5">
+                    <PlayerAvatar name={p.name} avatarIndex={p.avatarIndex} size="sm" />
+                    <span className="text-sm font-bold text-[#F5F2EB] truncate">
+                      {p.name}
+                      {p.id === myPlayerId && (
+                        <span className="mr-1 text-xs text-amber-400">(أنت)</span>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </motion.div>
-          ) : (
-            <div className="hidden sm:block sm:order-1" />
-          )}
+          </div>
+        ) : (
+          /* Classic Top 3 Individual Podium (centered 2-column layout when 2 players) */
+          <div
+            className={`relative grid grid-cols-1 items-end gap-4 pt-4 ${
+              third ? 'sm:grid-cols-3' : 'mx-auto max-w-xl sm:grid-cols-2'
+            }`}
+          >
+            {/* 2nd Place */}
+            {second ? (
+              <motion.div
+                initial={{ y: 16, opacity: 0 }}
+                animate={{ y: 0, opacity: 1 }}
+                transition={{ delay: 0.12, duration: 0.3 }}
+                className={`flex flex-col items-center gap-3 rounded-2xl border border-slate-400/25 bg-[#171C2C] p-5 sm:min-h-[188px] sm:justify-end ${
+                  third ? 'order-2 sm:order-1' : 'order-2'
+                }`}
+              >
+                <Award className="w-5 h-5 text-slate-300" aria-hidden="true" />
+                <PlayerAvatar
+                  name={second.player.name}
+                  avatarIndex={second.player.avatarIndex}
+                  size="md"
+                />
+                <div className="space-y-0.5 text-center">
+                  <p className="font-mono text-xs font-bold text-slate-400">المركز #{second.rank}</p>
+                  <p className="font-display text-lg font-bold text-[#F5F2EB] truncate max-w-[180px]">
+                    {second.player.name}
+                  </p>
+                  <p className="font-mono text-xl font-bold text-slate-200 tabular-nums">
+                    {second.player.score}{' '}
+                    <span className="text-xs font-sans text-slate-400">نقطة</span>
+                  </p>
+                </div>
+              </motion.div>
+            ) : third ? (
+              <div className="hidden sm:block sm:order-1" />
+            ) : null}
 
-          {/* 1st Place (Center Elevated) */}
-          {first && (
-            <motion.div
-              initial={{ y: 20, opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              transition={{ delay: 0.04, duration: 0.32 }}
-              className="order-1 sm:order-2 flex flex-col items-center gap-3 rounded-2xl border border-amber-400/50 bg-amber-400/12 p-6 sm:min-h-[224px] sm:justify-end shadow-xl shadow-amber-500/10"
-            >
-              <Crown className="w-6 h-6 text-amber-300" aria-hidden="true" />
-              <PlayerAvatar
-                name={first.player.name}
-                avatarIndex={first.player.avatarIndex}
-                size="lg"
-              />
-              <div className="space-y-0.5 text-center">
-                <p className="font-mono text-xs font-bold text-amber-300">المركز #{first.rank}</p>
-                <p className="font-display text-xl font-black text-[#F5F2EB] truncate max-w-[200px]">
-                  {first.player.name}
-                </p>
-                <p className="font-mono text-2xl font-bold text-amber-300 tabular-nums">
-                  {first.player.score} <span className="text-xs font-sans text-amber-200/80">نقطة</span>
-                </p>
-              </div>
-            </motion.div>
-          )}
+            {/* 1st Place (Center Elevated on 3-player, Prominent First on 2-player) */}
+            {first && (
+              <motion.div
+                initial={{ y: 20, opacity: 0 }}
+                animate={{ y: 0, opacity: 1 }}
+                transition={{ delay: 0.04, duration: 0.32 }}
+                className={`flex flex-col items-center gap-3 rounded-2xl border border-amber-400/50 bg-amber-400/12 p-6 sm:min-h-[224px] sm:justify-end shadow-xl shadow-amber-500/10 ${
+                  third ? 'order-1 sm:order-2' : 'order-1'
+                }`}
+              >
+                <Crown className="w-6 h-6 text-amber-300" aria-hidden="true" />
+                <PlayerAvatar
+                  name={first.player.name}
+                  avatarIndex={first.player.avatarIndex}
+                  size="lg"
+                />
+                <div className="space-y-0.5 text-center">
+                  <p className="font-mono text-xs font-bold text-amber-300">المركز #{first.rank}</p>
+                  <p className="font-display text-xl font-black text-[#F5F2EB] truncate max-w-[200px]">
+                    {first.player.name}
+                  </p>
+                  <p className="font-mono text-2xl font-bold text-amber-300 tabular-nums">
+                    {first.player.score}{' '}
+                    <span className="text-xs font-sans text-amber-200/80">نقطة</span>
+                  </p>
+                </div>
+              </motion.div>
+            )}
 
-          {/* 3rd Place */}
-          {third ? (
-            <motion.div
-              initial={{ y: 16, opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              transition={{ delay: 0.2, duration: 0.3 }}
-              className="order-3 flex flex-col items-center gap-3 rounded-2xl border border-orange-400/25 bg-[#171C2C] p-5 sm:min-h-[164px] sm:justify-end"
-            >
-              <Award className="w-5 h-5 text-orange-300" aria-hidden="true" />
-              <PlayerAvatar
-                name={third.player.name}
-                avatarIndex={third.player.avatarIndex}
-                size="md"
-              />
-              <div className="space-y-0.5 text-center">
-                <p className="font-mono text-xs font-bold text-orange-300/90">المركز #{third.rank}</p>
-                <p className="font-display text-lg font-bold text-[#F5F2EB] truncate max-w-[180px]">
-                  {third.player.name}
-                </p>
-                <p className="font-mono text-xl font-bold text-slate-200 tabular-nums">
-                  {third.player.score} <span className="text-xs font-sans text-slate-400">نقطة</span>
-                </p>
-              </div>
-            </motion.div>
-          ) : (
-            <div className="hidden sm:block sm:order-3" />
-          )}
-        </div>
+            {/* 3rd Place */}
+            {third && (
+              <motion.div
+                initial={{ y: 16, opacity: 0 }}
+                animate={{ y: 0, opacity: 1 }}
+                transition={{ delay: 0.2, duration: 0.3 }}
+                className="order-3 flex flex-col items-center gap-3 rounded-2xl border border-orange-400/25 bg-[#171C2C] p-5 sm:min-h-[164px] sm:justify-end"
+              >
+                <Award className="w-5 h-5 text-orange-300" aria-hidden="true" />
+                <PlayerAvatar
+                  name={third.player.name}
+                  avatarIndex={third.player.avatarIndex}
+                  size="md"
+                />
+                <div className="space-y-0.5 text-center">
+                  <p className="font-mono text-xs font-bold text-orange-300/90">
+                    المركز #{third.rank}
+                  </p>
+                  <p className="font-display text-lg font-bold text-[#F5F2EB] truncate max-w-[180px]">
+                    {third.player.name}
+                  </p>
+                  <p className="font-mono text-xl font-bold text-slate-200 tabular-nums">
+                    {third.player.score}{' '}
+                    <span className="text-xs font-sans text-slate-400">نقطة</span>
+                  </p>
+                </div>
+              </motion.div>
+            )}
+          </div>
+        )}
 
         {error && (
           <div
@@ -179,6 +321,7 @@ export function PodiumScreen({
               type="button"
               disabled={isBusy}
               onClick={onReturnToLobby}
+              data-testid="return-to-lobby-btn"
               className="inline-flex min-h-[52px] items-center justify-center gap-2 rounded-xl bg-amber-400 px-8 py-3 font-display text-base font-extrabold text-[#0B0D14] transition-transform hover:bg-amber-300 active:scale-[0.98] disabled:opacity-50 whitespace-nowrap"
             >
               <RotateCcw className="w-5 h-5 shrink-0" aria-hidden="true" />
@@ -186,14 +329,15 @@ export function PodiumScreen({
             </button>
           ) : (
             <p className="text-sm font-medium text-slate-300">
-              بانتظار المضيف <span className="font-bold text-amber-300">{hostName}</span> للعودة إلى اللوبي وبدء مباراة جديدة...
+              بانتظار المضيف <span className="font-bold text-amber-300">{hostName}</span> للعودة إلى
+              اللوبي وبدء مباراة جديدة...
             </p>
           )}
         </div>
       </section>
 
-      {/* Remaining Ranked Players (4th+) */}
-      {restPlayers.length > 0 && (
+      {/* Remaining Ranked Players (4th+) for individual podiums */}
+      {!isCard2v2 && restPlayers.length > 0 && (
         <section
           aria-label="بقية الترتيب"
           className="rounded-3xl border border-white/10 bg-[#121623] p-6 space-y-4"

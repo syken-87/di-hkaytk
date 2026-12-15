@@ -237,10 +237,10 @@ export function EntryScreen({
                 03
               </span>
               <h2 className="font-display text-base font-bold text-[#F5F2EB]">
-                منصة التتويج
+                معركة البطاقات DZ
               </h2>
               <p className="text-sm leading-relaxed text-slate-400">
-                يختار الليدر عدد الجولات ووقت النقاش حتى إعلان البطل على المنصة النهائية.
+                كوّن تشكيلتك من بطاقات الميمز الجزائرية والأسلحة بـ 5000 دج وتحدَّ أصدقاءك 1v1 أو 2v2!
               </p>
             </li>
           </ol>
