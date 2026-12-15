@@ -1,8 +1,10 @@
-export type GameMode = 'two_lies' | 'imposter' | 'card_battle';
+export type GameMode = 'two_lies' | 'imposter' | 'card_battle' | 'seen_jeem';
 
 export type CardSubMode = '1v1' | '2v2';
 export type CardSeason = 'الشتاء' | 'الصيف';
 export type TeamColor = 'red' | 'blue';
+export type SeenJeemTeamId = 'team1' | 'team2';
+export type SeenJeemLifelineKey = 'double' | 'pit' | 'callFriend';
 
 export type GamePhase =
   | 'lobby'
@@ -13,6 +15,7 @@ export type GamePhase =
   | 'card_shop'
   | 'card_roulette'
   | 'card_battle'
+  | 'seen_jeem_board'
   | 'results'
   | 'podium';
 
@@ -23,6 +26,9 @@ export interface RoomSettings {
   maxRounds: number;
   timerDurationSeconds: TimerDurationSeconds;
   cardSubMode?: CardSubMode;
+  seenJeemTeam1Name?: string;
+  seenJeemTeam2Name?: string;
+  seenJeemCategoryIds?: string[];
 }
 
 export interface Player {
@@ -99,6 +105,41 @@ export interface CardBattleState {
   round?: CardBattleRoundState;
 }
 
+export interface SeenJeemTeamLifelines {
+  double: boolean;
+  pit: boolean;
+  callFriend: boolean;
+}
+
+export interface SeenJeemActiveQuestion {
+  categoryId: string;
+  questionId: string;
+  points: 200 | 400 | 600;
+  side: 'right' | 'left';
+  openedByTeam: SeenJeemTeamId;
+  timerEndTime: number;
+  revealed: boolean;
+  doubleActive: boolean;
+  pitActive: boolean;
+  callFriendUsed: boolean;
+}
+
+export interface SeenJeemState {
+  team1Name: string;
+  team2Name: string;
+  team1Score: number;
+  team2Score: number;
+  currentTurn: SeenJeemTeamId;
+  selectedCategoryIds: string[]; // exactly 6: first 3 = Team 1, next 3 = Team 2
+  answeredQuestionIds: string[];
+  lifelines: {
+    team1: SeenJeemTeamLifelines;
+    team2: SeenJeemTeamLifelines;
+  };
+  activeQuestion: SeenJeemActiveQuestion | null;
+  lastAwardSummary?: string;
+}
+
 export interface RoomData {
   code: string;
   hostId: string;
@@ -109,6 +150,7 @@ export interface RoomData {
   players: Record<string, Player>;
   currentRound?: RoundData;
   cardBattle?: CardBattleState;
+  seenJeem?: SeenJeemState;
 }
 
 export interface LeaderboardEntry {

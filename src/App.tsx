@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  activateSeenJeemLifelineTx,
+  adjustSeenJeemScoreTx,
   advanceCardBattleRound,
   advanceImposterAnswering,
+  awardSeenJeemQuestionTx,
   castImposterVote,
   castVote,
   createRoom,
@@ -10,11 +13,14 @@ import {
   finalizeCardShopByTimeout,
   finalizeImposterVotingPhase,
   finalizeVotingPhase,
+  finishSeenJeemMatchTx,
   joinRoom,
   leaveRoom,
   lockCardBattlePick,
+  openSeenJeemQuestionTx,
   reassignStoryteller,
   returnToLobby,
+  revealSeenJeemAnswerTx,
   selectPlayerTeam,
   setupPlayerPresence,
   showFinalPodium,
@@ -41,6 +47,8 @@ import type {
   PlayerCardLoadout,
   RoomData,
   RoomSettings,
+  SeenJeemLifelineKey,
+  SeenJeemTeamId,
   TeamColor,
 } from './game/types';
 import { CardBattleScreen } from './components/CardBattleScreen';
@@ -55,6 +63,7 @@ import { PlayersSidebar } from './components/PlayersSidebar';
 import { PodiumScreen } from './components/PodiumScreen';
 import { ResultsScreen } from './components/ResultsScreen';
 import { RoomHeader } from './components/RoomHeader';
+import { SeenJeemBoardScreen } from './components/SeenJeemBoardScreen';
 import { SubmissionScreen } from './components/SubmissionScreen';
 import { VotingScreen } from './components/VotingScreen';
 import {
@@ -551,6 +560,97 @@ export default function App() {
     }
   }, [room]);
 
+  const handleOpenSeenJeemQuestion = useCallback(
+    async (categoryId: string, questionId: string) => {
+      if (!room) return;
+      setIsBusy(true);
+      setError(null);
+      try {
+        await openSeenJeemQuestionTx(room.code, playerId, categoryId, questionId, serverTimeOffset);
+        playPhaseChangeSound();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذر فتح السؤال.');
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [playerId, room, serverTimeOffset]
+  );
+
+  const handleActivateSeenJeemLifeline = useCallback(
+    async (team: SeenJeemTeamId, lifeline: SeenJeemLifelineKey) => {
+      if (!room) return;
+      setIsBusy(true);
+      setError(null);
+      try {
+        await activateSeenJeemLifelineTx(room.code, playerId, team, lifeline, serverTimeOffset);
+        playVoteSound();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذر تفعيل وسيلة المساعدة.');
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [playerId, room, serverTimeOffset]
+  );
+
+  const handleRevealSeenJeemAnswer = useCallback(async () => {
+    if (!room) return;
+    setIsBusy(true);
+    setError(null);
+    try {
+      await revealSeenJeemAnswerTx(room.code, playerId);
+      playRevealSound();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر إظهار الإجابة.');
+    } finally {
+      setIsBusy(false);
+    }
+  }, [playerId, room]);
+
+  const handleAwardSeenJeemQuestion = useCallback(
+    async (winner: SeenJeemTeamId | 'none') => {
+      if (!room) return;
+      setIsBusy(true);
+      setError(null);
+      try {
+        await awardSeenJeemQuestionTx(room.code, playerId, winner);
+        playVoteSound();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذر احتساب النقاط.');
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [playerId, room]
+  );
+
+  const handleAdjustSeenJeemScore = useCallback(
+    async (team: SeenJeemTeamId, delta: number) => {
+      if (!room) return;
+      setError(null);
+      try {
+        await adjustSeenJeemScoreTx(room.code, playerId, team, delta);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذر تعديل النقاط.');
+      }
+    },
+    [playerId, room]
+  );
+
+  const handleFinishSeenJeemMatch = useCallback(async () => {
+    if (!room) return;
+    setIsBusy(true);
+    setError(null);
+    try {
+      await finishSeenJeemMatchTx(room.code, playerId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر إنهاء المباراة.');
+    } finally {
+      setIsBusy(false);
+    }
+  }, [playerId, room]);
+
   if (!activeRoomCode) {
     return (
       <EntryScreen
@@ -579,21 +679,25 @@ export default function App() {
   }
 
   const settings = getEffectiveSettings(room);
+  const isSeenJeemPhase = room.phase === 'seen_jeem_board';
   const isCardBattlePhase =
     room.phase === 'card_shop' ||
     room.phase === 'card_roulette' ||
     room.phase === 'card_battle';
   const activeMode =
-    isCardBattlePhase || (room.phase === 'podium' && Boolean(room.cardBattle))
-      ? 'card_battle'
-      : (room.currentRound?.gameMode ?? settings.gameMode);
+    isSeenJeemPhase || (room.phase === 'podium' && Boolean(room.seenJeem))
+      ? 'seen_jeem'
+      : isCardBattlePhase || (room.phase === 'podium' && Boolean(room.cardBattle))
+        ? 'card_battle'
+        : (room.currentRound?.gameMode ?? settings.gameMode);
 
   const headerRoundNumber =
     room.phase === 'card_battle'
       ? room.cardBattle?.round?.roundNumber
       : room.phase === 'lobby' ||
           room.phase === 'card_shop' ||
-          room.phase === 'card_roulette'
+          room.phase === 'card_roulette' ||
+          room.phase === 'seen_jeem_board'
         ? undefined
         : room.currentRound?.roundNumber;
 
@@ -734,6 +838,22 @@ export default function App() {
                   error={error}
                   onLockPick={handleLockCardPick}
                   onAdvanceRound={handleAdvanceCardRound}
+                />
+              )}
+
+              {room.phase === 'seen_jeem_board' && (
+                <SeenJeemBoardScreen
+                  room={room}
+                  myPlayerId={playerId}
+                  serverTimeOffset={serverTimeOffset}
+                  isBusy={isBusy}
+                  error={error}
+                  onOpenQuestion={handleOpenSeenJeemQuestion}
+                  onActivateLifeline={handleActivateSeenJeemLifeline}
+                  onRevealAnswer={handleRevealSeenJeemAnswer}
+                  onAwardQuestion={handleAwardSeenJeemQuestion}
+                  onAdjustScore={handleAdjustSeenJeemScore}
+                  onFinishMatch={handleFinishSeenJeemMatch}
                 />
               )}
 

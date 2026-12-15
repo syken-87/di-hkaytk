@@ -1,4 +1,10 @@
 import type { ImposterQuestionPair } from './questions';
+import {
+  DEFAULT_SEEN_JEEM_TEAM1_NAME,
+  DEFAULT_SEEN_JEEM_TEAM2_NAME,
+  sanitizeSeenJeemCategoryIds,
+  sanitizeSeenJeemTeamName,
+} from './seenJeemRules';
 import type {
   GameMode,
   LeaderboardEntry,
@@ -32,6 +38,9 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   maxRounds: DEFAULT_MAX_ROUNDS,
   timerDurationSeconds: 60,
   cardSubMode: '1v1',
+  seenJeemTeam1Name: DEFAULT_SEEN_JEEM_TEAM1_NAME,
+  seenJeemTeam2Name: DEFAULT_SEEN_JEEM_TEAM2_NAME,
+  seenJeemCategoryIds: [],
 };
 
 // Unambiguous uppercase alphabet (omits I, L, O to prevent misreading room codes)
@@ -44,7 +53,9 @@ export function getEffectiveSettings(room: Pick<RoomData, 'settings'> | null | u
       ? 'imposter'
       : s?.gameMode === 'card_battle'
         ? 'card_battle'
-        : 'two_lies';
+        : s?.gameMode === 'seen_jeem'
+          ? 'seen_jeem'
+          : 'two_lies';
   const rawMax = typeof s?.maxRounds === 'number' ? Math.round(s.maxRounds) : DEFAULT_MAX_ROUNDS;
   const maxRounds = Math.min(MAX_ROUNDS, Math.max(MIN_ROUNDS, rawMax));
   const validTimers: TimerDurationSeconds[] = [60, 120, 180, 240, 300];
@@ -54,13 +65,31 @@ export function getEffectiveSettings(room: Pick<RoomData, 'settings'> | null | u
     ? (s!.timerDurationSeconds as TimerDurationSeconds)
     : 60;
   const cardSubMode = s?.cardSubMode === '2v2' ? '2v2' : '1v1';
+  const seenJeemTeam1Name = sanitizeSeenJeemTeamName(
+    s?.seenJeemTeam1Name,
+    DEFAULT_SEEN_JEEM_TEAM1_NAME
+  );
+  const seenJeemTeam2Name = sanitizeSeenJeemTeamName(
+    s?.seenJeemTeam2Name,
+    DEFAULT_SEEN_JEEM_TEAM2_NAME
+  );
+  const seenJeemCategoryIds = sanitizeSeenJeemCategoryIds(s?.seenJeemCategoryIds);
 
-  return { gameMode, maxRounds, timerDurationSeconds, cardSubMode };
+  return {
+    gameMode,
+    maxRounds,
+    timerDurationSeconds,
+    cardSubMode,
+    seenJeemTeam1Name,
+    seenJeemTeam2Name,
+    seenJeemCategoryIds,
+  };
 }
 
 export function getGameModeLabel(mode: GameMode): string {
   if (mode === 'imposter') return 'سؤال الإمبوستر';
   if (mode === 'card_battle') return 'معركة البطاقات DZ';
+  if (mode === 'seen_jeem') return 'سين جيم DZ';
   return 'كذبتين وحقيقة';
 }
 

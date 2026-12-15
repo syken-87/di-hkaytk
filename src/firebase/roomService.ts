@@ -41,6 +41,15 @@ import {
   selectNextStoryteller,
   shuffleStoriesOnce,
 } from '../game/rules';
+import {
+  activateSeenJeemLifeline,
+  adjustSeenJeemScore,
+  awardSeenJeemQuestion,
+  createInitialSeenJeemState,
+  openSeenJeemQuestion,
+  revealSeenJeemAnswer,
+  validateSeenJeemSetup,
+} from '../game/seenJeemRules';
 import type {
   CardBattleState,
   Player,
@@ -48,6 +57,8 @@ import type {
   RoomData,
   RoomSettings,
   RoundEndReason,
+  SeenJeemLifelineKey,
+  SeenJeemTeamId,
   TeamColor,
 } from '../game/types';
 
@@ -334,14 +345,17 @@ export async function selectPlayerTeam(
       return undefined;
     }
 
-    const connected = getConnectedPlayers(current.players);
-    const currentTeamCount = connected.filter((p) => p.id !== playerId && p.team === team).length;
-    if (currentTeamCount >= 2) {
-      rejectionMessage =
-        team === 'red'
-          ? 'الفريق الأحمر ممتلئ بالفعل (لاعبان كحد أقصى).'
-          : 'الفريق الأزرق ممتلئ بالفعل (لاعبان كحد أقصى).';
-      return undefined;
+    const settings = getEffectiveSettings(current);
+    if (settings.gameMode === 'card_battle') {
+      const connected = getConnectedPlayers(current.players);
+      const currentTeamCount = connected.filter((p) => p.id !== playerId && p.team === team).length;
+      if (currentTeamCount >= 2) {
+        rejectionMessage =
+          team === 'red'
+            ? 'الفريق الأحمر ممتلئ بالفعل (لاعبان كحد أقصى).'
+            : 'الفريق الأزرق ممتلئ بالفعل (لاعبان كحد أقصى).';
+        return undefined;
+      }
     }
 
     return stripUndefinedDeep({
@@ -427,6 +441,42 @@ export async function startGameOrNextRound(
         phase: 'card_shop',
         players: resetPlayers,
         cardBattle,
+      } satisfies RoomData);
+    }
+
+    // ------------------------------------------------------------
+    // Mode 4: "سين جيم DZ" (Trivia Board Game — supports 1+ players)
+    // ------------------------------------------------------------
+    if (settings.gameMode === 'seen_jeem' && current.phase === 'lobby') {
+      const setupCheck = validateSeenJeemSetup(settings.seenJeemCategoryIds);
+      if (!setupCheck.ok) {
+        rejectionMessage = setupCheck.reason;
+        return undefined;
+      }
+
+      const resetPlayers: Record<string, Player> = {};
+      for (const [id, player] of Object.entries(current.players ?? {})) {
+        if (!player) continue;
+        resetPlayers[id] = {
+          ...player,
+          score: 0,
+        };
+      }
+
+      const seenJeem = createInitialSeenJeemState(
+        settings.seenJeemTeam1Name,
+        settings.seenJeemTeam2Name,
+        setupCheck.categoryIds
+      );
+
+      return stripUndefinedDeep({
+        code: current.code,
+        hostId: current.hostId,
+        createdAt: current.createdAt,
+        settings,
+        phase: 'seen_jeem_board',
+        players: resetPlayers,
+        seenJeem,
       } satisfies RoomData);
     }
 
@@ -989,4 +1039,210 @@ export async function advanceCardBattleRound(code: string): Promise<void> {
     }
     return stripUndefinedDeep(advanceCardBattleAfterClash(current));
   });
+}
+
+// ============================================================
+// Seen Jeem DZ ("سين جيم DZ") Actions
+// ============================================================
+
+export async function openSeenJeemQuestionTx(
+  code: string,
+  requesterId: string,
+  categoryId: string,
+  questionId: string,
+  serverTimeOffset: number
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'seen_jeem_board' || !current.seenJeem) {
+      return undefined;
+    }
+    if (current.hostId !== requesterId) {
+      rejectionMessage = 'فقط مضيف الغرفة يمكنه فتح الأسئلة.';
+      return undefined;
+    }
+
+    const now = Date.now() + serverTimeOffset;
+    const outcome = openSeenJeemQuestion(current.seenJeem, categoryId, questionId, now);
+    if (!outcome.accepted) {
+      rejectionMessage = outcome.reason ?? 'تعذر فتح السؤال.';
+      return undefined;
+    }
+
+    return stripUndefinedDeep({
+      ...current,
+      seenJeem: outcome.nextState,
+    } satisfies RoomData);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function activateSeenJeemLifelineTx(
+  code: string,
+  requesterId: string,
+  team: SeenJeemTeamId,
+  lifeline: SeenJeemLifelineKey,
+  serverTimeOffset: number
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'seen_jeem_board' || !current.seenJeem) {
+      return undefined;
+    }
+    if (current.hostId !== requesterId) {
+      rejectionMessage = 'فقط مضيف الغرفة يمكنه تفعيل وسائل المساعدة.';
+      return undefined;
+    }
+
+    const now = Date.now() + serverTimeOffset;
+    const outcome = activateSeenJeemLifeline(current.seenJeem, team, lifeline, now);
+    if (!outcome.accepted) {
+      rejectionMessage = outcome.reason ?? 'تعذر تفعيل وسيلة المساعدة.';
+      return undefined;
+    }
+
+    return stripUndefinedDeep({
+      ...current,
+      seenJeem: outcome.nextState,
+    } satisfies RoomData);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function revealSeenJeemAnswerTx(
+  code: string,
+  requesterId: string
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'seen_jeem_board' || !current.seenJeem) {
+      return undefined;
+    }
+    if (current.hostId !== requesterId) {
+      rejectionMessage = 'فقط مضيف الغرفة يمكنه إظهار الإجابة.';
+      return undefined;
+    }
+
+    const outcome = revealSeenJeemAnswer(current.seenJeem);
+    if (!outcome.accepted) {
+      rejectionMessage = outcome.reason ?? 'تعذر إظهار الإجابة.';
+      return undefined;
+    }
+
+    return stripUndefinedDeep({
+      ...current,
+      seenJeem: outcome.nextState,
+    } satisfies RoomData);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function awardSeenJeemQuestionTx(
+  code: string,
+  requesterId: string,
+  winner: SeenJeemTeamId | 'none'
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'seen_jeem_board' || !current.seenJeem) {
+      return undefined;
+    }
+    if (current.hostId !== requesterId) {
+      rejectionMessage = 'فقط مضيف الغرفة يمكنه احتساب النقاط.';
+      return undefined;
+    }
+
+    const outcome = awardSeenJeemQuestion(current.seenJeem, winner);
+    if (!outcome.accepted) {
+      rejectionMessage = outcome.reason ?? 'تعذر احتساب النقاط.';
+      return undefined;
+    }
+
+    return stripUndefinedDeep({
+      ...current,
+      phase: outcome.completed ? 'podium' : 'seen_jeem_board',
+      seenJeem: outcome.nextState,
+    } satisfies RoomData);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function adjustSeenJeemScoreTx(
+  code: string,
+  requesterId: string,
+  team: SeenJeemTeamId,
+  delta: number
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'seen_jeem_board' || !current.seenJeem) {
+      return undefined;
+    }
+    if (current.hostId !== requesterId) {
+      rejectionMessage = 'فقط مضيف الغرفة يمكنه تعديل النقاط يدوياً.';
+      return undefined;
+    }
+
+    return stripUndefinedDeep({
+      ...current,
+      seenJeem: adjustSeenJeemScore(current.seenJeem, team, delta),
+    } satisfies RoomData);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function finishSeenJeemMatchTx(
+  code: string,
+  requesterId: string
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'seen_jeem_board' || !current.seenJeem) {
+      return undefined;
+    }
+    if (current.hostId !== requesterId) {
+      rejectionMessage = 'فقط مضيف الغرفة يمكنه إنهاء المباراة.';
+      return undefined;
+    }
+
+    return stripUndefinedDeep({
+      ...current,
+      phase: 'podium',
+      seenJeem: {
+        ...current.seenJeem,
+        activeQuestion: null,
+      },
+    } satisfies RoomData);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
 }

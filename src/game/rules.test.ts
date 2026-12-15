@@ -80,6 +80,9 @@ test('getEffectiveSettings clamps rounds 1..15 and validates timers 60..300', ()
     maxRounds: 5,
     timerDurationSeconds: 60,
     cardSubMode: '1v1',
+    seenJeemTeam1Name: 'الفريق الأول',
+    seenJeemTeam2Name: 'الفريق الثاني',
+    seenJeemCategoryIds: [],
   });
 
   const clamped = getEffectiveSettings({

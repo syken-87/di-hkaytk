@@ -209,7 +209,7 @@ export function EntryScreen({
 
         {/* How to play cards — below form on mobile, beneath intro on desktop */}
         <section aria-label="الألعاب المتوفرة" className="lg:col-span-7 lg:row-start-2">
-          <ol className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+          <ol className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <li className="rounded-2xl border border-white/8 bg-[#121623] p-4 space-y-1.5">
               <span className="font-mono text-xs font-bold text-amber-400 tabular-nums">
                 01
@@ -241,6 +241,17 @@ export function EntryScreen({
               </h2>
               <p className="text-sm leading-relaxed text-slate-400">
                 كوّن تشكيلتك من بطاقات الميمز الجزائرية والأسلحة بـ 5000 دج وتحدَّ أصدقاءك 1v1 أو 2v2!
+              </p>
+            </li>
+            <li className="rounded-2xl border border-white/8 bg-[#121623] p-4 space-y-1.5">
+              <span className="font-mono text-xs font-bold text-amber-400 tabular-nums">
+                04
+              </span>
+              <h2 className="font-display text-base font-bold text-[#F5F2EB]">
+                سين جيم DZ
+              </h2>
+              <p className="text-sm leading-relaxed text-slate-400">
+                لوحة أسئلة جزائرية وعالمية من ١٨ فئة مع ٣ وسائل مساعدة (×2، الحفرة، اتصال بصديق)!
               </p>
             </li>
           </ol>

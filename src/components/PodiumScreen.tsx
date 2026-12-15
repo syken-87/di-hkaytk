@@ -2,10 +2,15 @@ import { motion } from 'motion/react';
 import { Award, Crown, RotateCcw, Shield, Trophy } from 'lucide-react';
 import { CARD_BATTLE_TOTAL_ROUNDS } from '../game/cardBattleRules';
 import {
+  getAllPlayers,
   getEffectiveSettings,
   getGameModeLabel,
   getSortedLeaderboard,
 } from '../game/rules';
+import {
+  SEEN_JEEM_TOTAL_QUESTIONS,
+  normalizeSeenJeemState,
+} from '../game/seenJeemRules';
 import type { RoomData } from '../game/types';
 import { PlayerAvatar } from './PlayerAvatar';
 
@@ -26,8 +31,11 @@ export function PodiumScreen({
 }: PodiumScreenProps) {
   const settings = getEffectiveSettings(room);
   const cb = room.cardBattle;
-  const isCardBattle = Boolean(cb);
-  const isCard2v2 = cb?.subMode === '2v2';
+  const sj = room.seenJeem ? normalizeSeenJeemState(room.seenJeem) : null;
+  const isSeenJeem = Boolean(sj);
+  const isCardBattle = Boolean(cb) && !isSeenJeem;
+  const isCard2v2 = isCardBattle && cb?.subMode === '2v2';
+  const isTeamPodium = isCard2v2 || isSeenJeem;
 
   const leaderboard = getSortedLeaderboard(room.players);
   const isHost = room.hostId === myPlayerId;
@@ -42,21 +50,29 @@ export function PodiumScreen({
   const second = topThree[1];
   const third = topThree[2];
 
-  const redScore = cb?.teamScores?.red ?? 0;
-  const blueScore = cb?.teamScores?.blue ?? 0;
-  const redPlayers = (cb?.fighterIds ?? [])
-    .map((id) => room.players[id])
-    .filter((p): p is NonNullable<typeof p> => Boolean(p && p.team === 'red'));
-  const bluePlayers = (cb?.fighterIds ?? [])
-    .map((id) => room.players[id])
-    .filter((p): p is NonNullable<typeof p> => Boolean(p && p.team === 'blue'));
+  const allPlayers = getAllPlayers(room.players);
+  const team1Label = isSeenJeem && sj ? sj.team1Name : 'الفريق الأحمر';
+  const team2Label = isSeenJeem && sj ? sj.team2Name : 'الفريق الأزرق';
+  const team1Score = isSeenJeem && sj ? sj.team1Score : (cb?.teamScores?.red ?? 0);
+  const team2Score = isSeenJeem && sj ? sj.team2Score : (cb?.teamScores?.blue ?? 0);
+
+  const team1Players = isSeenJeem
+    ? allPlayers.filter((p) => p.team === 'red')
+    : (cb?.fighterIds ?? [])
+        .map((id) => room.players[id])
+        .filter((p): p is NonNullable<typeof p> => Boolean(p && p.team === 'red'));
+  const team2Players = isSeenJeem
+    ? allPlayers.filter((p) => p.team === 'blue')
+    : (cb?.fighterIds ?? [])
+        .map((id) => room.players[id])
+        .filter((p): p is NonNullable<typeof p> => Boolean(p && p.team === 'blue'));
 
   const teamHeadline =
-    redScore > blueScore
-      ? 'الفريق الأحمر ينتصر في المعركة!'
-      : blueScore > redScore
-        ? 'الفريق الأزرق ينتصر في المعركة!'
-        : 'تعادل مثير بين الفريق الأحمر والأزرق!';
+    team1Score > team2Score
+      ? `فاز ${team1Label} بالمركز الأول!`
+      : team2Score > team1Score
+        ? `فاز ${team2Label} بالمركز الأول!`
+        : `تعادل مثير بين ${team1Label} و ${team2Label}!`;
 
   const totalRoundsCount = isCardBattle ? CARD_BATTLE_TOTAL_ROUNDS : settings.maxRounds;
 
@@ -70,9 +86,9 @@ export function PodiumScreen({
         />
 
         <motion.div
-          initial={{ scale: 0.9, opacity: 0 }}
+          initial={{ scale: 0.96, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
-          transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+          transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
           className="relative space-y-3"
         >
           <div className="mx-auto inline-flex h-16 w-16 items-center justify-center rounded-2xl border border-amber-400/40 bg-amber-400/15 text-amber-300">
@@ -82,7 +98,11 @@ export function PodiumScreen({
           <p className="text-sm font-medium text-amber-400">
             <span>النتيجة النهائية</span>
             {' · '}
-            <bdi>{getGameModeLabel(isCardBattle ? 'card_battle' : settings.gameMode)}</bdi>
+            <bdi>
+              {getGameModeLabel(
+                isSeenJeem ? 'seen_jeem' : isCardBattle ? 'card_battle' : settings.gameMode
+              )}
+            </bdi>
             {isCardBattle && cb && (
               <>
                 {' '}
@@ -92,29 +112,35 @@ export function PodiumScreen({
               </>
             )}
             {' · '}
-            <span className="tabular-nums">
-              {totalRoundsCount}{' '}
-              {totalRoundsCount === 1 ? 'جولة' : totalRoundsCount === 2 ? 'جولتان' : 'جولات'}
-            </span>
+            {isSeenJeem && sj ? (
+              <span className="tabular-nums">
+                {sj.answeredQuestionIds.length} / {SEEN_JEEM_TOTAL_QUESTIONS} سؤال
+              </span>
+            ) : (
+              <span className="tabular-nums">
+                {totalRoundsCount}{' '}
+                {totalRoundsCount === 1 ? 'جولة' : totalRoundsCount === 2 ? 'جولتان' : 'جولات'}
+              </span>
+            )}
           </p>
 
           <h1
             data-testid="podium-winner-headline"
             className="font-display text-3xl font-black text-[#F5F2EB] sm:text-4xl"
           >
-            {isCard2v2
+            {isTeamPodium
               ? teamHeadline
               : winners.length > 1
                 ? `تعادل في الصدارة: ${winners.map((w) => w.player.name).join(' و ')}`
                 : `الفائز بالمركز الأول: ${first?.player.name ?? 'البطل'}!`}
           </h1>
 
-          {isCard2v2 ? (
+          {isTeamPodium ? (
             <p className="text-sm sm:text-base text-slate-300">
-              انتهت جميع جولات معركة البطاقات DZ الست بنتيجة{' '}
-              <strong className="font-mono font-bold text-rose-300 tabular-nums">{redScore}</strong>{' '}
+              {isSeenJeem ? 'انتهت مباراة سين جيم DZ بنتيجة ' : 'انتهت جميع جولات معركة البطاقات DZ الست بنتيجة '}
+              <strong className="font-mono font-bold text-rose-300 tabular-nums">{team1Score}</strong>{' '}
               مقابل{' '}
-              <strong className="font-mono font-bold text-sky-300 tabular-nums">{blueScore}</strong>.
+              <strong className="font-mono font-bold text-sky-300 tabular-nums">{team2Score}</strong>.
             </p>
           ) : (
             <p className="text-sm sm:text-base text-slate-300">
@@ -125,47 +151,49 @@ export function PodiumScreen({
           )}
         </motion.div>
 
-        {isCard2v2 ? (
-          /* 2v2 Team Victory Cards */
+        {isTeamPodium ? (
+          /* Team Victory Cards (Seen Jeem DZ & Card Battle 2v2) */
           <div className="relative grid grid-cols-1 gap-4 pt-3 sm:grid-cols-2">
             <motion.div
               initial={{ y: 16, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
               transition={{ delay: 0.05, duration: 0.3 }}
               className={`rounded-2xl border p-5 space-y-4 text-right ${
-                redScore > blueScore
+                team1Score > team2Score
                   ? 'border-amber-400/60 bg-rose-500/14 shadow-xl shadow-rose-500/10'
                   : 'border-rose-500/25 bg-[#171C2C]'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Shield className="w-5 h-5 text-rose-400" aria-hidden="true" />
-                  <h2 className="font-display text-lg font-extrabold text-rose-200">
-                    الفريق الأحمر
+                <div className="flex items-center gap-2 min-w-0">
+                  <Shield className="w-5 h-5 text-rose-400 shrink-0" aria-hidden="true" />
+                  <h2 className="font-display text-lg font-extrabold text-rose-200 truncate">
+                    {team1Label}
                   </h2>
                 </div>
-                {redScore > blueScore && (
-                  <Crown className="w-5 h-5 text-amber-300" aria-label="الفريق الفائز" />
+                {team1Score > team2Score && (
+                  <Crown className="w-5 h-5 text-amber-300 shrink-0" aria-label="الفريق الفائز" />
                 )}
               </div>
               <p className="font-mono text-4xl font-black text-rose-300 tabular-nums">
-                {redScore}{' '}
+                {team1Score}{' '}
                 <span className="font-sans text-sm font-semibold text-slate-300">نقطة</span>
               </p>
-              <ul className="space-y-2 border-t border-white/10 pt-3">
-                {redPlayers.map((p) => (
-                  <li key={p.id} className="flex items-center gap-2.5">
-                    <PlayerAvatar name={p.name} avatarIndex={p.avatarIndex} size="sm" />
-                    <span className="text-sm font-bold text-[#F5F2EB] truncate">
-                      {p.name}
-                      {p.id === myPlayerId && (
-                        <span className="mr-1 text-xs text-amber-400">(أنت)</span>
-                      )}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+              {team1Players.length > 0 && (
+                <ul className="space-y-2 border-t border-white/10 pt-3">
+                  {team1Players.map((p) => (
+                    <li key={p.id} className="flex items-center gap-2.5">
+                      <PlayerAvatar name={p.name} avatarIndex={p.avatarIndex} size="sm" />
+                      <span className="text-sm font-bold text-[#F5F2EB] truncate">
+                        {p.name}
+                        {p.id === myPlayerId && (
+                          <span className="mr-1 text-xs text-amber-400">(أنت)</span>
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </motion.div>
 
             <motion.div
@@ -173,39 +201,41 @@ export function PodiumScreen({
               animate={{ y: 0, opacity: 1 }}
               transition={{ delay: 0.12, duration: 0.3 }}
               className={`rounded-2xl border p-5 space-y-4 text-right ${
-                blueScore > redScore
+                team2Score > team1Score
                   ? 'border-amber-400/60 bg-sky-500/14 shadow-xl shadow-sky-500/10'
                   : 'border-sky-500/25 bg-[#171C2C]'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Shield className="w-5 h-5 text-sky-400" aria-hidden="true" />
-                  <h2 className="font-display text-lg font-extrabold text-sky-200">
-                    الفريق الأزرق
+                <div className="flex items-center gap-2 min-w-0">
+                  <Shield className="w-5 h-5 text-sky-400 shrink-0" aria-hidden="true" />
+                  <h2 className="font-display text-lg font-extrabold text-sky-200 truncate">
+                    {team2Label}
                   </h2>
                 </div>
-                {blueScore > redScore && (
-                  <Crown className="w-5 h-5 text-amber-300" aria-label="الفريق الفائز" />
+                {team2Score > team1Score && (
+                  <Crown className="w-5 h-5 text-amber-300 shrink-0" aria-label="الفريق الفائز" />
                 )}
               </div>
               <p className="font-mono text-4xl font-black text-sky-300 tabular-nums">
-                {blueScore}{' '}
+                {team2Score}{' '}
                 <span className="font-sans text-sm font-semibold text-slate-300">نقطة</span>
               </p>
-              <ul className="space-y-2 border-t border-white/10 pt-3">
-                {bluePlayers.map((p) => (
-                  <li key={p.id} className="flex items-center gap-2.5">
-                    <PlayerAvatar name={p.name} avatarIndex={p.avatarIndex} size="sm" />
-                    <span className="text-sm font-bold text-[#F5F2EB] truncate">
-                      {p.name}
-                      {p.id === myPlayerId && (
-                        <span className="mr-1 text-xs text-amber-400">(أنت)</span>
-                      )}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+              {team2Players.length > 0 && (
+                <ul className="space-y-2 border-t border-white/10 pt-3">
+                  {team2Players.map((p) => (
+                    <li key={p.id} className="flex items-center gap-2.5">
+                      <PlayerAvatar name={p.name} avatarIndex={p.avatarIndex} size="sm" />
+                      <span className="text-sm font-bold text-[#F5F2EB] truncate">
+                        {p.name}
+                        {p.id === myPlayerId && (
+                          <span className="mr-1 text-xs text-amber-400">(أنت)</span>
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </motion.div>
           </div>
         ) : (
@@ -337,7 +367,7 @@ export function PodiumScreen({
       </section>
 
       {/* Remaining Ranked Players (4th+) for individual podiums */}
-      {!isCard2v2 && restPlayers.length > 0 && (
+      {!isTeamPodium && restPlayers.length > 0 && (
         <section
           aria-label="بقية الترتيب"
           className="rounded-3xl border border-white/10 bg-[#121623] p-6 space-y-4"
