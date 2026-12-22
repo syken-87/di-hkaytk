@@ -50,6 +50,17 @@ import {
   revealSeenJeemAnswer,
   validateSeenJeemSetup,
 } from '../game/seenJeemRules';
+import {
+  LIARS_DEFAULT_LIVES,
+  LIARS_DEFAULT_TURN_SECONDS,
+  advanceLiarsAfterReveal,
+  challengeLiarsPlay,
+  createInitialLiarsTableState,
+  playLiarsCards,
+  resolveLiarsTimeout,
+  setLiarsReaction,
+  validateLiarsLobbyReady,
+} from '../game/liarsTableRules';
 import type {
   CardBattleState,
   Player,
@@ -477,6 +488,44 @@ export async function startGameOrNextRound(
         phase: 'seen_jeem_board',
         players: resetPlayers,
         seenJeem,
+      } satisfies RoomData);
+    }
+
+    // ------------------------------------------------------------
+    // Mode 5: "طاولة الكذابين" (Algerian Liar's Bar — 2 to 4 players)
+    // ------------------------------------------------------------
+    if (settings.gameMode === 'liars_table' && current.phase === 'lobby') {
+      const lobbyCheck = validateLiarsLobbyReady(current.players);
+      if (!lobbyCheck.ok) {
+        rejectionMessage = lobbyCheck.reason;
+        return undefined;
+      }
+
+      const resetPlayers: Record<string, Player> = {};
+      for (const [id, player] of Object.entries(current.players ?? {})) {
+        if (!player) continue;
+        resetPlayers[id] = {
+          ...player,
+          score: 0,
+        };
+      }
+
+      const now = Date.now() + serverTimeOffset;
+      const liarsTable = createInitialLiarsTableState(
+        lobbyCheck.playerIds,
+        settings.liarsStartingLives ?? LIARS_DEFAULT_LIVES,
+        settings.liarsTurnSeconds ?? LIARS_DEFAULT_TURN_SECONDS,
+        now
+      );
+
+      return stripUndefinedDeep({
+        code: current.code,
+        hostId: current.hostId,
+        createdAt: current.createdAt,
+        settings,
+        phase: 'liars_table',
+        players: resetPlayers,
+        liarsTable,
       } satisfies RoomData);
     }
 
@@ -1245,4 +1294,153 @@ export async function finishSeenJeemMatchTx(
   if (rejectionMessage) {
     throw new Error(rejectionMessage);
   }
+}
+
+// ============================================================
+// Liar's Table ("طاولة الكذابين") Actions
+// ============================================================
+
+export async function playLiarsCardsTx(
+  code: string,
+  playerId: string,
+  cardIds: ReadonlyArray<string>,
+  serverTimeOffset: number
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'liars_table' || !current.liarsTable) {
+      return undefined;
+    }
+    const now = Date.now() + serverTimeOffset;
+    const outcome = playLiarsCards(current.liarsTable, playerId, cardIds, now);
+    if (!outcome.accepted) {
+      rejectionMessage = outcome.reason ?? 'تعذر لعب الأوراق.';
+      return undefined;
+    }
+    return stripUndefinedDeep({
+      ...current,
+      liarsTable: outcome.nextState,
+    } satisfies RoomData);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function challengeLiarsPlayTx(
+  code: string,
+  challengerId: string,
+  serverTimeOffset: number
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'liars_table' || !current.liarsTable) {
+      return undefined;
+    }
+    const now = Date.now() + serverTimeOffset;
+    const outcome = challengeLiarsPlay(current.liarsTable, challengerId, current.players, now);
+    if (!outcome.accepted) {
+      rejectionMessage = outcome.reason ?? 'تعذر تنفيذ التحدي.';
+      return undefined;
+    }
+    return stripUndefinedDeep({
+      ...current,
+      liarsTable: outcome.nextState,
+    } satisfies RoomData);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function resolveLiarsTimeoutTx(
+  code: string,
+  expectedTurnId: number,
+  serverTimeOffset: number
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'liars_table' || !current.liarsTable) {
+      return undefined;
+    }
+    const now = Date.now() + serverTimeOffset;
+    const outcome = resolveLiarsTimeout(current.liarsTable, current.players, now, expectedTurnId);
+    if (!outcome.accepted) {
+      return undefined;
+    }
+    return stripUndefinedDeep({
+      ...current,
+      liarsTable: outcome.nextState,
+    } satisfies RoomData);
+  });
+}
+
+export async function advanceLiarsRoundTx(
+  code: string,
+  requesterId: string | null,
+  forceByHost: boolean,
+  serverTimeOffset: number
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+  let rejectionMessage: string | null = null;
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'liars_table' || !current.liarsTable) {
+      return undefined;
+    }
+    if (current.liarsTable.stage !== 'reveal') {
+      return undefined;
+    }
+    if (forceByHost && current.hostId !== requesterId) {
+      rejectionMessage = 'فقط مضيف الغرفة يمكنه بدء الجولة التالية مبكراً.';
+      return undefined;
+    }
+    const now = Date.now() + serverTimeOffset;
+    const revealEndsAt = current.liarsTable.reveal?.revealEndsAt ?? 0;
+    if (!forceByHost && now < revealEndsAt) {
+      return undefined;
+    }
+
+    const { nextState, completed } = advanceLiarsAfterReveal(current.liarsTable, now);
+    return stripUndefinedDeep({
+      ...current,
+      phase: completed ? 'podium' : 'liars_table',
+      liarsTable: nextState,
+    } satisfies RoomData);
+  });
+
+  if (rejectionMessage) {
+    throw new Error(rejectionMessage);
+  }
+}
+
+export async function sendLiarsReactionTx(
+  code: string,
+  playerId: string,
+  text: string,
+  serverTimeOffset: number
+): Promise<void> {
+  const normalized = normalizeRoomCode(code);
+
+  await runTransaction(roomRef(normalized), (current: RoomData | null) => {
+    if (!current || current.phase !== 'liars_table' || !current.liarsTable) {
+      return undefined;
+    }
+    const now = Date.now() + serverTimeOffset;
+    const outcome = setLiarsReaction(current.liarsTable, playerId, text, now);
+    if (!outcome.accepted) {
+      return undefined;
+    }
+    return stripUndefinedDeep({
+      ...current,
+      liarsTable: outcome.nextState,
+    } satisfies RoomData);
+  });
 }

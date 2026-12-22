@@ -5,6 +5,12 @@ import {
   sanitizeSeenJeemCategoryIds,
   sanitizeSeenJeemTeamName,
 } from './seenJeemRules';
+import {
+  LIARS_DEFAULT_LIVES,
+  LIARS_DEFAULT_TURN_SECONDS,
+  sanitizeLiarsStartingLives,
+  sanitizeLiarsTurnSeconds,
+} from './liarsTableRules';
 import type {
   GameMode,
   LeaderboardEntry,
@@ -41,6 +47,8 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   seenJeemTeam1Name: DEFAULT_SEEN_JEEM_TEAM1_NAME,
   seenJeemTeam2Name: DEFAULT_SEEN_JEEM_TEAM2_NAME,
   seenJeemCategoryIds: [],
+  liarsStartingLives: LIARS_DEFAULT_LIVES,
+  liarsTurnSeconds: LIARS_DEFAULT_TURN_SECONDS,
 };
 
 // Unambiguous uppercase alphabet (omits I, L, O to prevent misreading room codes)
@@ -55,7 +63,9 @@ export function getEffectiveSettings(room: Pick<RoomData, 'settings'> | null | u
         ? 'card_battle'
         : s?.gameMode === 'seen_jeem'
           ? 'seen_jeem'
-          : 'two_lies';
+          : s?.gameMode === 'liars_table'
+            ? 'liars_table'
+            : 'two_lies';
   const rawMax = typeof s?.maxRounds === 'number' ? Math.round(s.maxRounds) : DEFAULT_MAX_ROUNDS;
   const maxRounds = Math.min(MAX_ROUNDS, Math.max(MIN_ROUNDS, rawMax));
   const validTimers: TimerDurationSeconds[] = [60, 120, 180, 240, 300];
@@ -74,6 +84,8 @@ export function getEffectiveSettings(room: Pick<RoomData, 'settings'> | null | u
     DEFAULT_SEEN_JEEM_TEAM2_NAME
   );
   const seenJeemCategoryIds = sanitizeSeenJeemCategoryIds(s?.seenJeemCategoryIds);
+  const liarsStartingLives = sanitizeLiarsStartingLives(s?.liarsStartingLives);
+  const liarsTurnSeconds = sanitizeLiarsTurnSeconds(s?.liarsTurnSeconds);
 
   return {
     gameMode,
@@ -83,6 +95,8 @@ export function getEffectiveSettings(room: Pick<RoomData, 'settings'> | null | u
     seenJeemTeam1Name,
     seenJeemTeam2Name,
     seenJeemCategoryIds,
+    liarsStartingLives,
+    liarsTurnSeconds,
   };
 }
 
@@ -90,6 +104,7 @@ export function getGameModeLabel(mode: GameMode): string {
   if (mode === 'imposter') return 'سؤال الإمبوستر';
   if (mode === 'card_battle') return 'معركة البطاقات DZ';
   if (mode === 'seen_jeem') return 'سين جيم DZ';
+  if (mode === 'liars_table') return 'طاولة الكذابين';
   return 'كذبتين وحقيقة';
 }
 

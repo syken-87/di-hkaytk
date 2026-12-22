@@ -7,6 +7,7 @@ import {
   Drama,
   Gamepad2,
   Hash,
+  Heart,
   LayoutGrid,
   Link2,
   Minus,
@@ -14,6 +15,7 @@ import {
   Plus,
   Shield,
   Shuffle,
+  Spade,
   Sparkles,
   Swords,
   Trash2,
@@ -45,9 +47,18 @@ import {
   pickRandomSeenJeemCategories,
   validateSeenJeemSetup,
 } from '../game/seenJeemRules';
+import {
+  LIARS_DEFAULT_LIVES,
+  LIARS_DEFAULT_TURN_SECONDS,
+  LIARS_LIVES_OPTIONS,
+  LIARS_TURN_OPTIONS,
+  validateLiarsLobbyReady,
+} from '../game/liarsTableRules';
 import type {
   CardSubMode,
   GameMode,
+  LiarsStartingLives,
+  LiarsTurnSeconds,
   RoomData,
   RoomSettings,
   TeamColor,
@@ -90,6 +101,11 @@ const GAME_MODE_OPTIONS: ReadonlyArray<{
     title: 'سين جيم DZ',
     subtitle: 'لوحة أسئلة ثقافية وترفيهية بـ 6 فئات وفريقين و3 وسائل مساعدة!',
   },
+  {
+    mode: 'liars_table',
+    title: 'طاولة الكذابين',
+    subtitle: 'لعبة أوراق الخرطي والكذب (2–4 لاعبين) — «راك تخرط! 🚨» أو تحط أوراقك!',
+  },
 ];
 
 export function LobbyScreen({
@@ -109,8 +125,12 @@ export function LobbyScreen({
   const settings = getEffectiveSettings(room);
   const isCardBattle = settings.gameMode === 'card_battle';
   const isSeenJeem = settings.gameMode === 'seen_jeem';
+  const isLiarsTable = settings.gameMode === 'liars_table';
   const cardSubMode: CardSubMode = settings.cardSubMode ?? '1v1';
   const cardLobbyCheck = validateCardBattleLobbyReady(room.players, cardSubMode);
+  const liarsLobbyCheck = validateLiarsLobbyReady(room.players);
+  const liarsLives: LiarsStartingLives = settings.liarsStartingLives ?? LIARS_DEFAULT_LIVES;
+  const liarsTurnSeconds: LiarsTurnSeconds = settings.liarsTurnSeconds ?? LIARS_DEFAULT_TURN_SECONDS;
 
   const selectedCategoryIds = settings.seenJeemCategoryIds ?? [];
   const seenJeemCheck = validateSeenJeemSetup(selectedCategoryIds);
@@ -139,7 +159,9 @@ export function LobbyScreen({
     ? seenJeemCheck.ok && connectedPlayers.length >= 1
     : isCardBattle
       ? cardLobbyCheck.ok
-      : connectedPlayers.length >= MIN_PLAYERS_TO_START;
+      : isLiarsTable
+        ? liarsLobbyCheck.ok
+        : connectedPlayers.length >= MIN_PLAYERS_TO_START;
 
   const myPlayer = room.players[myPlayerId];
   const redCount = connectedPlayers.filter((p) => p.team === 'red').length;
@@ -223,7 +245,9 @@ export function LobbyScreen({
               {isHost
                 ? isSeenJeem
                   ? 'اختر أسماء الفريقين و6 فئات (3 لكل فريق) ثم اضغط ابدأ اللعبة — يمكن اللعب على شاشة واحدة أو مع أصدقائك.'
-                  : 'اضبط نوع اللعبة، عدد الجولات، ووقت النقاش ثم اضغط على بدء اللعبة.'
+                  : isLiarsTable
+                    ? 'اختر عدد الأرواح ووقت الدور (2 إلى 4 لاعبين) ثم اضغط ابدأ اللعبة.'
+                    : 'اضبط نوع اللعبة، عدد الجولات، ووقت النقاش ثم اضغط على بدء اللعبة.'
                 : `يضبط المضيف ${hostName} إعدادات الجولة الآن وستظهر لك التغييرات فوراً.`}
             </p>
           </div>
@@ -313,7 +337,9 @@ export function LobbyScreen({
                       ? Swords
                       : option.mode === 'seen_jeem'
                         ? LayoutGrid
-                        : Sparkles;
+                        : option.mode === 'liars_table'
+                          ? Spade
+                          : Sparkles;
 
                 if (isHost) {
                   return (
@@ -325,6 +351,8 @@ export function LobbyScreen({
                       data-testid={`mode-option-${option.mode}`}
                       onClick={() => handleSelectMode(option.mode)}
                       className={`flex flex-col gap-1.5 rounded-2xl border p-3.5 text-right transition-colors ${
+                        option.mode === 'liars_table' ? 'sm:col-span-2' : ''
+                      } ${
                         selected
                           ? 'border-amber-400 bg-amber-400/12'
                           : 'border-white/10 bg-[#0B0D14] hover:border-white/25'
@@ -355,6 +383,8 @@ export function LobbyScreen({
                     data-testid={`mode-display-${option.mode}`}
                     data-selected={selected ? 'true' : 'false'}
                     className={`flex flex-col gap-1.5 rounded-2xl border p-3.5 text-right ${
+                      option.mode === 'liars_table' ? 'sm:col-span-2' : ''
+                    } ${
                       selected
                         ? 'border-amber-400/60 bg-amber-400/10'
                         : 'border-white/6 bg-[#0B0D14]/60 opacity-55'
@@ -645,6 +675,120 @@ export function LobbyScreen({
                 </div>
               )}
             </div>
+          ) : isLiarsTable ? (
+            <div className="space-y-4 border-t border-white/8 pt-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Heart className="w-4 h-4 text-rose-400 fill-rose-500/40 shrink-0" aria-hidden="true" />
+                  <span className="text-sm font-semibold text-slate-200">
+                    إعدادات طاولة الكذابين
+                  </span>
+                </div>
+                <span className="text-xs text-slate-400">
+                  2 إلى 4 لاعبين · 20 ورقة (6 آس، 6 ملك، 6 ملكة، 2 جوكر)
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {/* Starting Lives */}
+                <div className="space-y-2">
+                  <span className="block text-xs font-bold text-slate-300">
+                    عدد الأرواح لكل لاعب
+                  </span>
+                  <div
+                    className="grid grid-cols-2 gap-2"
+                    role="radiogroup"
+                    aria-label="عدد الأرواح لكل لاعب"
+                  >
+                    {LIARS_LIVES_OPTIONS.map((opt) => {
+                      const selected = liarsLives === opt.value;
+                      if (isHost) {
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            data-testid={`liars-lives-${opt.value}`}
+                            onClick={() => onUpdateSettings({ liarsStartingLives: opt.value })}
+                            className={`min-h-[44px] rounded-xl border px-3 py-2 text-sm font-extrabold transition-colors whitespace-nowrap ${
+                              selected
+                                ? 'border-rose-400 bg-rose-500/20 text-rose-100'
+                                : 'border-white/10 bg-[#0B0D14] text-slate-300 hover:border-white/25'
+                            }`}
+                          >
+                            ❤️ {opt.label}
+                          </button>
+                        );
+                      }
+                      return (
+                        <div
+                          key={opt.value}
+                          data-testid={`liars-lives-display-${opt.value}`}
+                          data-selected={selected ? 'true' : 'false'}
+                          className={`flex min-h-[44px] items-center justify-center rounded-xl border px-3 py-2 text-sm font-bold whitespace-nowrap ${
+                            selected
+                              ? 'border-rose-400/60 bg-rose-500/15 text-rose-200'
+                              : 'border-white/6 bg-[#0B0D14]/60 text-slate-500'
+                          }`}
+                        >
+                          ❤️ {opt.label}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Turn Timer */}
+                <div className="space-y-2">
+                  <span className="block text-xs font-bold text-slate-300">
+                    وقت الدور الواحد
+                  </span>
+                  <div
+                    className="grid grid-cols-2 gap-2"
+                    role="radiogroup"
+                    aria-label="وقت الدور في طاولة الكذابين"
+                  >
+                    {LIARS_TURN_OPTIONS.map((opt) => {
+                      const selected = liarsTurnSeconds === opt.value;
+                      if (isHost) {
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            data-testid={`liars-turn-${opt.value}`}
+                            onClick={() => onUpdateSettings({ liarsTurnSeconds: opt.value })}
+                            className={`min-h-[44px] rounded-xl border px-3 py-2 text-sm font-extrabold transition-colors whitespace-nowrap ${
+                              selected
+                                ? 'border-amber-400 bg-amber-400 text-[#0B0D14]'
+                                : 'border-white/10 bg-[#0B0D14] text-slate-300 hover:border-white/25'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      }
+                      return (
+                        <div
+                          key={opt.value}
+                          data-testid={`liars-turn-display-${opt.value}`}
+                          data-selected={selected ? 'true' : 'false'}
+                          className={`flex min-h-[44px] items-center justify-center rounded-xl border px-3 py-2 text-sm font-bold whitespace-nowrap ${
+                            selected
+                              ? 'border-amber-400/60 bg-amber-400/15 text-amber-300'
+                              : 'border-white/6 bg-[#0B0D14]/60 text-slate-500'
+                          }`}
+                        >
+                          {opt.label}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
           ) : (
             <div className="space-y-2.5 border-t border-white/8 pt-5">
               <div className="flex items-center justify-between gap-3">
@@ -710,8 +854,8 @@ export function LobbyScreen({
             </div>
           )}
 
-          {/* 3. Timer Selector (hidden in Seen Jeem DZ where each question has its own 60s timer) */}
-          {!isSeenJeem && (
+          {/* 3. Timer Selector (hidden in Seen Jeem DZ and Liar's Table which have dedicated timers) */}
+          {!isSeenJeem && !isLiarsTable && (
             <div className="space-y-3 border-t border-white/8 pt-5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -904,7 +1048,9 @@ export function LobbyScreen({
                       ? seenJeemCheck.reason
                       : isCardBattle && !cardLobbyCheck.ok
                         ? cardLobbyCheck.reason
-                        : 'تحتاج إلى انضمام لاعب واحد آخر على الأقل لبدء اللعبة.'}
+                        : isLiarsTable && !liarsLobbyCheck.ok
+                          ? liarsLobbyCheck.reason
+                          : 'تحتاج إلى انضمام لاعب واحد آخر على الأقل لبدء اللعبة.'}
                   </p>
                 )}
               </div>

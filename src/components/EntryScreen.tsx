@@ -254,6 +254,17 @@ export function EntryScreen({
                 لوحة أسئلة جزائرية وعالمية من ١٨ فئة مع ٣ وسائل مساعدة (×2، الحفرة، اتصال بصديق)!
               </p>
             </li>
+            <li className="rounded-2xl border border-emerald-500/25 bg-[#0D1E1A] p-4 space-y-1.5 sm:col-span-2">
+              <span className="font-mono text-xs font-bold text-amber-400 tabular-nums">
+                05
+              </span>
+              <h2 className="font-display text-base font-bold text-[#F5F2EB]">
+                طاولة الكذابين 🃏
+              </h2>
+              <p className="text-sm leading-relaxed text-slate-300">
+                لعبة الخرطي والكذب بأوراق اللعب (2 إلى 4 لاعبين): ارمِ أوراقك مقلوبة، احمِ أرواحك، واضغط «راك تخرط! 🚨» في الوقت المناسب!
+              </p>
+            </li>
           </ol>
         </section>
       </div>

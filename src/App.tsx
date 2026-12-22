@@ -5,9 +5,11 @@ import {
   adjustSeenJeemScoreTx,
   advanceCardBattleRound,
   advanceImposterAnswering,
+  advanceLiarsRoundTx,
   awardSeenJeemQuestionTx,
   castImposterVote,
   castVote,
+  challengeLiarsPlayTx,
   createRoom,
   ensureActiveHost,
   finalizeCardShopByTimeout,
@@ -18,10 +20,13 @@ import {
   leaveRoom,
   lockCardBattlePick,
   openSeenJeemQuestionTx,
+  playLiarsCardsTx,
   reassignStoryteller,
+  resolveLiarsTimeoutTx,
   returnToLobby,
   revealSeenJeemAnswerTx,
   selectPlayerTeam,
+  sendLiarsReactionTx,
   setupPlayerPresence,
   showFinalPodium,
   startCardBattleFromRoulette,
@@ -64,12 +69,18 @@ import { PodiumScreen } from './components/PodiumScreen';
 import { ResultsScreen } from './components/ResultsScreen';
 import { RoomHeader } from './components/RoomHeader';
 import { SeenJeemBoardScreen } from './components/SeenJeemBoardScreen';
+import { LiarsTableScreen } from './components/LiarsTableScreen';
 import { SubmissionScreen } from './components/SubmissionScreen';
 import { VotingScreen } from './components/VotingScreen';
 import {
   isSoundMuted,
+  playBluffAlarmSound,
+  playCardDealSound,
+  playCardPlaySound,
+  playHeartBreakSound,
   playPhaseChangeSound,
   playRevealSound,
+  playVictoryFanfareSound,
   playVoteSound,
   setSoundMuted,
 } from './utils/sound';
@@ -200,14 +211,44 @@ export default function App() {
   useEffect(() => {
     const phase = room?.phase ?? null;
     if (phase && prevPhaseRef.current && phase !== prevPhaseRef.current) {
-      if (phase === 'results' || phase === 'podium' || phase === 'card_roulette') {
+      if (phase === 'podium' && room?.liarsTable) {
+        playVictoryFanfareSound();
+      } else if (phase === 'results' || phase === 'podium' || phase === 'card_roulette') {
         playRevealSound();
+      } else if (phase === 'liars_table') {
+        playCardDealSound();
       } else {
         playPhaseChangeSound();
       }
     }
     prevPhaseRef.current = phase;
-  }, [room?.phase]);
+  }, [room?.phase, room?.liarsTable]);
+
+  // Liar's Table live audio cues synced across all devices
+  const prevLiarsRef = useRef<{ stage: string; round: number; turnId: number } | null>(null);
+  useEffect(() => {
+    const lt = room?.liarsTable;
+    if (room?.phase !== 'liars_table' || !lt) {
+      prevLiarsRef.current = null;
+      return;
+    }
+    const prev = prevLiarsRef.current;
+    let heartTimeoutId: number | undefined;
+    if (prev) {
+      if (lt.roundNumber > prev.round) {
+        playCardDealSound();
+      } else if (lt.stage === 'reveal' && prev.stage !== 'reveal') {
+        playBluffAlarmSound();
+        heartTimeoutId = window.setTimeout(() => playHeartBreakSound(), 280);
+      } else if (lt.stage === 'playing' && lt.turnId > prev.turnId && lt.lastPlay) {
+        playCardPlaySound(lt.lastPlay.count);
+      }
+    }
+    prevLiarsRef.current = { stage: lt.stage, round: lt.roundNumber, turnId: lt.turnId };
+    return () => {
+      if (heartTimeoutId !== undefined) window.clearTimeout(heartTimeoutId);
+    };
+  }, [room?.phase, room?.liarsTable]);
 
   const prevCardStageRef = useRef<string | null>(null);
   useEffect(() => {
@@ -651,6 +692,76 @@ export default function App() {
     }
   }, [playerId, room]);
 
+  const handleLiarsPlayCards = useCallback(
+    async (cardIds: string[]) => {
+      if (!room) return;
+      setIsBusy(true);
+      setError(null);
+      try {
+        await playLiarsCardsTx(room.code, playerId, cardIds, serverTimeOffset);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذر لعب الأوراق.');
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [playerId, room, serverTimeOffset]
+  );
+
+  const handleLiarsCallBluff = useCallback(async () => {
+    if (!room) return;
+    setIsBusy(true);
+    setError(null);
+    try {
+      await challengeLiarsPlayTx(room.code, playerId, serverTimeOffset);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تنفيذ التحدي.');
+    } finally {
+      setIsBusy(false);
+    }
+  }, [playerId, room, serverTimeOffset]);
+
+  const handleLiarsTimeout = useCallback(
+    async (expectedTurnId: number) => {
+      if (!room) return;
+      try {
+        await resolveLiarsTimeoutTx(room.code, expectedTurnId, serverTimeOffset);
+      } catch {
+        // another client may have resolved the timeout simultaneously
+      }
+    },
+    [room, serverTimeOffset]
+  );
+
+  const handleLiarsAdvanceAfterReveal = useCallback(
+    async (forceByHost: boolean) => {
+      if (!room) return;
+      if (forceByHost) setIsBusy(true);
+      try {
+        await advanceLiarsRoundTx(room.code, playerId, forceByHost, serverTimeOffset);
+      } catch (err) {
+        if (forceByHost) {
+          setError(err instanceof Error ? err.message : 'تعذر الانتقال للجولة التالية.');
+        }
+      } finally {
+        if (forceByHost) setIsBusy(false);
+      }
+    },
+    [playerId, room, serverTimeOffset]
+  );
+
+  const handleLiarsSendReaction = useCallback(
+    async (text: string) => {
+      if (!room) return;
+      try {
+        await sendLiarsReactionTx(room.code, playerId, text, serverTimeOffset);
+      } catch {
+        // non-blocking reaction
+      }
+    },
+    [playerId, room, serverTimeOffset]
+  );
+
   if (!activeRoomCode) {
     return (
       <EntryScreen
@@ -680,29 +791,38 @@ export default function App() {
 
   const settings = getEffectiveSettings(room);
   const isSeenJeemPhase = room.phase === 'seen_jeem_board';
+  const isLiarsTablePhase = room.phase === 'liars_table';
   const isCardBattlePhase =
     room.phase === 'card_shop' ||
     room.phase === 'card_roulette' ||
     room.phase === 'card_battle';
   const activeMode =
-    isSeenJeemPhase || (room.phase === 'podium' && Boolean(room.seenJeem))
-      ? 'seen_jeem'
-      : isCardBattlePhase || (room.phase === 'podium' && Boolean(room.cardBattle))
-        ? 'card_battle'
-        : (room.currentRound?.gameMode ?? settings.gameMode);
+    isLiarsTablePhase || (room.phase === 'podium' && Boolean(room.liarsTable))
+      ? 'liars_table'
+      : isSeenJeemPhase || (room.phase === 'podium' && Boolean(room.seenJeem))
+        ? 'seen_jeem'
+        : isCardBattlePhase || (room.phase === 'podium' && Boolean(room.cardBattle))
+          ? 'card_battle'
+          : (room.currentRound?.gameMode ?? settings.gameMode);
 
   const headerRoundNumber =
     room.phase === 'card_battle'
       ? room.cardBattle?.round?.roundNumber
-      : room.phase === 'lobby' ||
-          room.phase === 'card_shop' ||
-          room.phase === 'card_roulette' ||
-          room.phase === 'seen_jeem_board'
-        ? undefined
-        : room.currentRound?.roundNumber;
+      : room.phase === 'liars_table'
+        ? room.liarsTable?.roundNumber
+        : room.phase === 'lobby' ||
+            room.phase === 'card_shop' ||
+            room.phase === 'card_roulette' ||
+            room.phase === 'seen_jeem_board'
+          ? undefined
+          : room.currentRound?.roundNumber;
 
   const headerMaxRounds =
-    activeMode === 'card_battle' ? CARD_BATTLE_TOTAL_ROUNDS : settings.maxRounds;
+    activeMode === 'card_battle'
+      ? CARD_BATTLE_TOTAL_ROUNDS
+      : activeMode === 'liars_table'
+        ? undefined
+        : settings.maxRounds;
 
   const showSidebar =
     room.phase === 'submission' ||
@@ -854,6 +974,21 @@ export default function App() {
                   onAwardQuestion={handleAwardSeenJeemQuestion}
                   onAdjustScore={handleAdjustSeenJeemScore}
                   onFinishMatch={handleFinishSeenJeemMatch}
+                />
+              )}
+
+              {room.phase === 'liars_table' && (
+                <LiarsTableScreen
+                  room={room}
+                  myPlayerId={playerId}
+                  serverTimeOffset={serverTimeOffset}
+                  isBusy={isBusy}
+                  error={error}
+                  onPlayCards={handleLiarsPlayCards}
+                  onCallBluff={handleLiarsCallBluff}
+                  onTimeout={handleLiarsTimeout}
+                  onAdvanceAfterReveal={handleLiarsAdvanceAfterReveal}
+                  onSendReaction={handleLiarsSendReaction}
                 />
               )}
 

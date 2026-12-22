@@ -83,6 +83,8 @@ test('getEffectiveSettings clamps rounds 1..15 and validates timers 60..300', ()
     seenJeemTeam1Name: 'الفريق الأول',
     seenJeemTeam2Name: 'الفريق الثاني',
     seenJeemCategoryIds: [],
+    liarsStartingLives: 3,
+    liarsTurnSeconds: 30,
   });
 
   const clamped = getEffectiveSettings({

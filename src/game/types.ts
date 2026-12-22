@@ -1,10 +1,15 @@
-export type GameMode = 'two_lies' | 'imposter' | 'card_battle' | 'seen_jeem';
+export type GameMode = 'two_lies' | 'imposter' | 'card_battle' | 'seen_jeem' | 'liars_table';
 
 export type CardSubMode = '1v1' | '2v2';
 export type CardSeason = 'الشتاء' | 'الصيف';
 export type TeamColor = 'red' | 'blue';
 export type SeenJeemTeamId = 'team1' | 'team2';
 export type SeenJeemLifelineKey = 'double' | 'pit' | 'callFriend';
+
+export type LiarsTargetRank = 'A' | 'K' | 'Q';
+export type LiarsCardRank = LiarsTargetRank | 'JOKER';
+export type LiarsStartingLives = 3 | 5;
+export type LiarsTurnSeconds = 30 | 45;
 
 export type GamePhase =
   | 'lobby'
@@ -16,6 +21,7 @@ export type GamePhase =
   | 'card_roulette'
   | 'card_battle'
   | 'seen_jeem_board'
+  | 'liars_table'
   | 'results'
   | 'podium';
 
@@ -29,6 +35,8 @@ export interface RoomSettings {
   seenJeemTeam1Name?: string;
   seenJeemTeam2Name?: string;
   seenJeemCategoryIds?: string[];
+  liarsStartingLives?: LiarsStartingLives;
+  liarsTurnSeconds?: LiarsTurnSeconds;
 }
 
 export interface Player {
@@ -140,6 +148,67 @@ export interface SeenJeemState {
   lastAwardSummary?: string;
 }
 
+export interface LiarsCard {
+  id: string;
+  rank: LiarsCardRank;
+}
+
+export interface LiarsLastPlay {
+  playerId: string;
+  cards: LiarsCard[];
+  count: number;
+  declaredRank: LiarsTargetRank;
+  message: string;
+  playedAt: number;
+}
+
+export interface LiarsRevealResult {
+  challengerId: string;
+  accusedId: string;
+  cards: LiarsCard[];
+  targetRank: LiarsTargetRank;
+  wasLie: boolean;
+  loserId: string;
+  eliminated: boolean;
+  bannerText: string;
+  revealEndsAt: number;
+}
+
+export interface LiarsReaction {
+  id: string;
+  text: string;
+  createdAt: number;
+}
+
+export interface LiarsPlayerStats {
+  bluffsCaught: number;
+  timesCaughtLying: number;
+  falseAccusations: number;
+  cardsPlayed: number;
+}
+
+export interface LiarsTableState {
+  stage: 'playing' | 'reveal';
+  roundNumber: number;
+  turnId: number;
+  startingLives: LiarsStartingLives;
+  turnSeconds: LiarsTurnSeconds;
+  seatOrder: string[];
+  lives: Record<string, number>;
+  eliminatedIds: string[];
+  hands: Record<string, LiarsCard[]>;
+  pileCount: number;
+  targetCard: LiarsTargetRank;
+  currentTurnPlayerId: string;
+  turnEndsAt: number;
+  lastPlay: LiarsLastPlay | null;
+  reveal: LiarsRevealResult | null;
+  nextRoundStarterId: string | null;
+  reactions: Record<string, LiarsReaction>;
+  stats: Record<string, LiarsPlayerStats>;
+  winnerId: string | null;
+}
+
 export interface RoomData {
   code: string;
   hostId: string;
@@ -151,6 +220,7 @@ export interface RoomData {
   currentRound?: RoundData;
   cardBattle?: CardBattleState;
   seenJeem?: SeenJeemState;
+  liarsTable?: LiarsTableState;
 }
 
 export interface LeaderboardEntry {

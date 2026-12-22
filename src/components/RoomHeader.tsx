@@ -38,7 +38,7 @@ export function RoomHeader({
   };
 
   return (
-    <header className="sticky top-0 z-30 border-b border-white/8 bg-[#0B0D14]/92 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b border-white/8 bg-[#0B0D14]/95">
       <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
         <div className="flex items-center gap-2.5 min-w-0">
           <BrandEmblem className="w-8 h-8 shrink-0" />
